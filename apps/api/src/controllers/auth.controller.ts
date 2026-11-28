@@ -6,10 +6,9 @@ import type {
 } from "@journiful/shared/schemas";
 import { validatePhoneNumber } from "@/utils/phone.js";
 import { auditLog } from "@/utils/audit.js";
-import { InvalidCodeError, AccountLockedError } from "../errors.js";
+import { AccountLockedError } from "../errors.js";
 import { LOCKOUT_DURATION_MINUTES } from "@/services/auth.service.js";
-import { users } from "@/db/schema/index.js";
-import { eq } from "drizzle-orm";
+import { finishSmsSignIn, verifyPhoneCode } from "@/services/phone-auth.js";
 
 /**
  * Authentication Controller
@@ -113,81 +112,10 @@ export const authController = {
     const e164PhoneNumber = phoneValidation.e164;
 
     try {
-      const { authService, verificationService } = request.server;
-
-      // Check if account is locked before attempting verification
-      const retryAfterSeconds = String(LOCKOUT_DURATION_MINUTES * 60);
-      try {
-        await authService.checkAccountLocked(e164PhoneNumber);
-      } catch (error) {
-        if (error instanceof AccountLockedError) {
-          reply.header("Retry-After", retryAfterSeconds);
-        }
-        throw error;
-      }
-
-      // Check code via verification service
-      const isValid = await verificationService.checkCode(
-        e164PhoneNumber,
-        code,
-      );
-
-      if (!isValid) {
-        // Record the failed attempt
-        const attemptResult =
-          await authService.recordFailedAttempt(e164PhoneNumber);
-
-        auditLog(request, "auth.login_failure", {
-          metadata: { phoneNumber: e164PhoneNumber },
-        });
-
-        if (attemptResult.locked) {
-          reply.header("Retry-After", retryAfterSeconds);
-          throw new AccountLockedError(
-            "Account is locked due to too many failed attempts. Try again in 15 minute(s).",
-          );
-        }
-
-        throw new InvalidCodeError("Invalid or expired verification code");
-      }
-
-      // Reset failed attempts on successful verification
-      await authService.resetFailedAttempts(e164PhoneNumber);
-
-      // Get existing user or create new one
+      const { authService } = request.server;
+      await verifyPhoneCode(request, e164PhoneNumber, code);
       const user = await authService.getOrCreateUser(e164PhoneNumber);
-
-      // Auto-promote admin users based on ADMIN_PHONE_NUMBERS env var
-      if (
-        request.server.config.ADMIN_PHONE_NUMBERS.includes(
-          user.phoneNumber,
-        ) &&
-        user.role !== "admin"
-      ) {
-        await request.server.db
-          .update(users)
-          .set({ role: "admin", updatedAt: new Date() })
-          .where(eq(users.id, user.id));
-        user.role = "admin";
-        auditLog(request, "admin.auto_promotion", {
-          metadata: { userId: user.id },
-        });
-      }
-
-      // Record SMS consent if provided
-      if (smsConsent) {
-        await authService.recordSmsConsent(user.id, "1.0");
-      }
-
-      // Process any pending invitations for this phone number (fault-tolerant: awaited but wrapped in try/catch so failures don't break auth)
-      try {
-        await request.server.invitationService.processPendingInvitations(
-          user.id,
-          e164PhoneNumber,
-        );
-      } catch (err) {
-        request.log.error({ err }, "Failed to process pending invitations");
-      }
+      await finishSmsSignIn(request, user, smsConsent);
 
       // Generate JWT token
       const token = authService.generateToken(user);
@@ -222,7 +150,9 @@ export const authController = {
         requiresProfile,
       });
     } catch (error) {
-      // Re-throw typed errors for error handler
+      if (error instanceof AccountLockedError) {
+        reply.header("Retry-After", String(LOCKOUT_DURATION_MINUTES * 60));
+      }
       if (error && typeof error === "object" && "statusCode" in error) {
         throw error;
       }

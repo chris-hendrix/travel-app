@@ -91,6 +91,12 @@ const envSchema = z.object({
       },
       "PUBLIC_API_ORIGIN must be a valid http(s) URL",
     ),
+  // The MCP listener is opt-in. Its advertised origin is fixed at startup.
+  MCP_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((value) => value === "true" || value === "1"),
+  MCP_PUBLIC_ORIGIN: z.string().default(""),
 
   // Proxy
   TRUST_PROXY: z

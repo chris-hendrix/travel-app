@@ -20,6 +20,7 @@ import {
   gt,
   isNotNull,
   or,
+  ilike,
   min,
   max,
 } from "drizzle-orm";
@@ -181,6 +182,7 @@ export interface ITripService {
     userId: string,
     cursor?: string,
     limit?: number,
+    query?: string,
   ): Promise<PaginatedTripsResult>;
 
   /**
@@ -560,6 +562,7 @@ export class TripService implements ITripService {
     userId: string,
     cursor?: string,
     limit = 20,
+    query?: string,
   ): Promise<PaginatedTripsResult> {
     // Get all trip memberships for user
     const userMemberships = await this.db
@@ -580,12 +583,21 @@ export class TripService implements ITripService {
     }
 
     const tripIds = userMemberships.map((m) => m.tripId);
+    // Search terms are treated literally: escape LIKE metacharacters so a
+    // query such as "100% Alps" searches for the percent sign itself.
+    const escapedQuery = query?.trim().replace(/[\\%_]/g, "\\$&");
+    const searchCondition = escapedQuery
+      ? or(
+          ilike(trips.name, `%${escapedQuery}%`),
+          ilike(trips.destination, `%${escapedQuery}%`),
+        )!
+      : undefined;
 
     // Count total non-cancelled trips for pagination meta
     const [totalResult] = await this.db
       .select({ value: count() })
       .from(trips)
-      .where(and(inArray(trips.id, tripIds), eq(trips.cancelled, false)));
+      .where(and(inArray(trips.id, tripIds), eq(trips.cancelled, false), ...(searchCondition ? [searchCondition] : [])));
     const total = totalResult?.value ?? 0;
 
     // Build cursor WHERE conditions for keyset pagination
@@ -594,6 +606,7 @@ export class TripService implements ITripService {
       inArray(trips.id, tripIds),
       eq(trips.cancelled, false),
     ];
+    if (searchCondition) baseConditions.push(searchCondition);
 
     if (cursor) {
       const decoded = decodeCursorAs(cursor, tripCursorSchema);

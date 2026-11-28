@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import type { AdapterPayload } from "oidc-provider";
 import {
   type AnyPgColumn,
   pgTable,
@@ -63,6 +64,60 @@ export const users = pgTable(
 // Inferred types for users table
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
+
+// An operator enrolls a phone before the first verified MCP link. Binding the
+// existing row to a user ID ties subsequent access to that specific account.
+export const mcpPilotEnrollments = pgTable("mcp_pilot_enrollments", {
+  phoneNumber: varchar("phone_number", { length: 20 }).primaryKey(),
+  userId: uuid("user_id")
+    .unique()
+    .references(() => users.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+export const mcpOAuthRecords = pgTable(
+  "mcp_oauth_records",
+  {
+    issuer: text("issuer").notNull(),
+    model: text("model").notNull(),
+    key: text("key").notNull(),
+    payload: jsonb("payload").$type<AdapterPayload>().notNull(),
+    uid: text("uid"),
+    userCode: text("user_code"),
+    grantId: text("grant_id"),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.issuer, table.model, table.key] }),
+    index("mcp_oauth_records_uid_idx").on(table.issuer, table.model, table.uid),
+    index("mcp_oauth_records_user_code_idx").on(
+      table.issuer,
+      table.model,
+      table.userCode,
+    ),
+    index("mcp_oauth_records_grant_id_idx").on(table.issuer, table.grantId),
+    index("mcp_oauth_records_user_id_idx").on(table.issuer, table.userId),
+    index("mcp_oauth_records_expires_at_idx").on(table.expiresAt),
+  ],
+);
+
+export const mcpOAuthBrowserStates = pgTable(
+  "mcp_oauth_browser_states",
+  {
+    uid: text("uid").primaryKey(),
+    csrf: text("csrf").notNull(),
+    phoneNumber: varchar("phone_number", { length: 20 }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index("mcp_oauth_browser_states_expires_at_idx").on(table.expiresAt),
+  ],
+);
 
 // RSVP status enum
 export const rsvpStatusEnum = pgEnum("rsvp_status", [

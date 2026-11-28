@@ -1,7 +1,14 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Logger as DrizzleLogger } from "drizzle-orm/logger";
 import type { Pool } from "pg";
 
 export const SLOW_QUERY_THRESHOLD_MS = 500;
+
+const suppressQueryParameters = new AsyncLocalStorage<boolean>();
+
+export function withoutQueryParameters<T>(callback: () => T): T {
+  return suppressQueryParameters.run(true, callback);
+}
 
 interface PinoLikeLogger {
   debug(obj: Record<string, unknown>, msg: string): void;
@@ -16,7 +23,10 @@ export class PinoDrizzleLogger implements DrizzleLogger {
   }
 
   logQuery(query: string, params: unknown[]): void {
-    this.logger?.debug({ query, params }, "db query");
+    this.logger?.debug(
+      suppressQueryParameters.getStore() ? { query } : { query, params },
+      "db query",
+    );
   }
 
   warnSlowQuery(query: string | { text?: string }, durationMs: number): void {

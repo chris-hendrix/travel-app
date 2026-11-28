@@ -1,5 +1,6 @@
 import type { RateLimitOptions } from "@fastify/rate-limit";
 import type { FastifyRequest } from "fastify";
+import { validatePhoneNumber } from "@/utils/phone.js";
 
 /**
  * Per-route rate limits.
@@ -71,9 +72,9 @@ export function rateLimitAllowList(config: {
 /** The addresses a locally-run client connects from. */
 const LOOPBACK = ["127.0.0.1", "::1", "::ffff:127.0.0.1"];
 
-/** Strip spaces, dashes, and parens from phone — keep leading + for E.164 */
+/** Key valid input on the same E.164 value used by SMS verification. */
 function normalizePhone(raw: string): string {
-  return raw.replace(/[\s\-()]/g, "");
+  return validatePhoneNumber(raw).e164 ?? raw.replace(/[\s\-()]/g, "");
 }
 
 /**

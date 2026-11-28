@@ -16,6 +16,7 @@
     "db:migrate": "drizzle-kit migrate",
     "db:seed": "tsx src/db/seed.ts",
     "db:studio": "drizzle-kit studio",
+    "mcp:admin": "node dist/mcp-admin.js",
     "clean": "rm -rf dist",
     "vapid:generate": "npx web-push generate-vapid-keys"
   },
@@ -34,6 +35,7 @@
     "@fastify/swagger-ui": "^6.1.5",
     "@fastify/under-pressure": "^9.2.2",
     "@journiful/shared": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "close-with-grace": "^2.5.0",
     "date-fns": "^4.4.0",
     "date-fns-tz": "^3.2.0",
@@ -47,6 +49,7 @@
     "firebase-admin": "^14.5.1",
     "ical-generator": "^11.1.4",
     "libphonenumber-js": "^1.13.17",
+    "oidc-provider": "^9.15.1",
     "pg": "^8.23.1",
     "pg-boss": "^12.38.2",
     "sharp": "^0.35.5",
@@ -56,6 +59,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "@types/oidc-provider": "^9.15.0",
     "@types/pg": "^8.23.1",
     "@types/web-push": "^3.6.4",
     "@vitest/coverage-v8": "^5.1.1",

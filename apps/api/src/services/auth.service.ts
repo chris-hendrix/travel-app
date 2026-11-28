@@ -113,6 +113,32 @@ const MAX_FAILED_ATTEMPTS = 5;
 /** Duration of account lockout in minutes after exceeding max failed attempts */
 export const LOCKOUT_DURATION_MINUTES = 15;
 
+/** Also usable within an enrollment transaction after SMS verification. */
+export async function getOrCreatePhoneUser(
+  db: Pick<AppDatabase, "select" | "insert">,
+  phoneNumber: string,
+): Promise<User> {
+  const find = async () => {
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(eq(users.phoneNumber, phoneNumber))
+      .limit(1);
+    return user;
+  };
+  const existing = await find();
+  if (existing) return existing;
+
+  const [created] = await db
+    .insert(users)
+    .values({ phoneNumber, displayName: "" })
+    .onConflictDoNothing({ target: users.phoneNumber })
+    .returning();
+  const user = created ?? (await find());
+  if (!user) throw new Error("Failed to get or create user");
+  return user;
+}
+
 /**
  * Authentication Service Implementation
  * Handles user management and JWT token operations.
@@ -136,33 +162,7 @@ export class AuthService implements IAuthService {
    * @returns The user record (existing or newly created)
    */
   async getOrCreateUser(phoneNumber: string): Promise<User> {
-    // Try to find existing user
-    const existingResult = await this.db
-      .select(getTableColumns(users))
-      .from(users)
-      .where(eq(users.phoneNumber, phoneNumber))
-      .limit(1);
-
-    const existingUser = existingResult[0];
-
-    if (existingUser) {
-      return existingUser;
-    }
-
-    // Create new user with default values
-    const newUserResult = await this.db
-      .insert(users)
-      .values({
-        phoneNumber,
-        displayName: "", // Empty string by default
-      })
-      .returning();
-
-    if (!newUserResult[0]) {
-      throw new Error("Failed to create user");
-    }
-
-    return newUserResult[0];
+    return getOrCreatePhoneUser(this.db, phoneNumber);
   }
 
   /**
@@ -208,7 +208,7 @@ export class AuthService implements IAuthService {
     const result = await this.db
       .update(users)
       .set(updateData)
-      .where(eq(users.id, userId))
+      .where(and(eq(users.id, userId), isNull(users.deletedAt)))
       .returning();
 
     if (!result[0]) {

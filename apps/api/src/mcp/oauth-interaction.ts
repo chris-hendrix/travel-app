@@ -1,0 +1,665 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { and, eq, gt, isNull, lte } from "drizzle-orm";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type Provider from "oidc-provider";
+import {
+  completeProfileSchema,
+  requestCodeSchema,
+  verifyCodeSchema,
+} from "@journiful/shared/schemas";
+import { primaryOrigin } from "@/config/env.js";
+import {
+  mcpOAuthBrowserStates,
+  mcpPilotEnrollments,
+  users,
+  type User,
+} from "@/db/schema/index.js";
+import { AccountLockedError, InvalidCodeError } from "@/errors.js";
+import {
+  smsRateLimitConfig,
+  verifyCodeRateLimitConfig,
+} from "@/middleware/rate-limit.middleware.js";
+import {
+  getOrCreatePhoneUser,
+  LOCKOUT_DURATION_MINUTES,
+} from "@/services/auth.service.js";
+import { finishSmsSignIn, verifyPhoneCode } from "@/services/phone-auth.js";
+import { auditLog } from "@/utils/audit.js";
+import { validatePhoneNumber } from "@/utils/phone.js";
+
+type OAuthInteraction = Awaited<ReturnType<Provider["interactionDetails"]>>;
+type BrowserState = typeof mcpOAuthBrowserStates.$inferSelect;
+type InteractionRoute = {
+  Params: { uid: string };
+  Body: Record<string, string>;
+};
+type InteractionRequest = FastifyRequest<InteractionRoute>;
+
+interface OAuthInteractionOptions {
+  provider: Provider;
+  issuer: string;
+  resource: string;
+  production: boolean;
+}
+
+const route = "/mcp/oauth/interaction/:uid";
+const pilotDenied = "This phone is outside the Journiful private pilot.";
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function page(
+  reply: FastifyReply,
+  title: string,
+  body: string,
+  status = 200,
+  callbackOrigin?: string,
+) {
+  // Browser form submission may enforce this directive on redirects. The
+  // consent form still posts here, then can reach the provider-validated callback.
+  const formTargets = callbackOrigin ? `'self' ${callbackOrigin}` : "'self'";
+  reply.header(
+    "Content-Security-Policy",
+    `default-src 'none'; style-src 'unsafe-inline'; form-action ${formTargets}; base-uri 'none'; frame-ancestors 'none'`,
+  );
+  return reply
+    .status(status)
+    .type("text/html; charset=utf-8")
+    .send(
+      `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)} · Journiful</title>
+<style>
+  * { box-sizing: border-box; }
+  html { color: #18344b; background: #f5f5ee; font: 1rem/1.5 system-ui, sans-serif; }
+  main { max-width: 31rem; margin: 8vh auto; padding: 1.5rem; }
+  h1 { line-height: 1.1; }
+  form { margin-block: 1rem; }
+  label, input:not([type="checkbox"]) { display: block; }
+  input:not([type="checkbox"]) { width: 100%; padding: .7rem; margin: .4rem 0 1rem; }
+  button { display: inline-block; font: inherit; padding: .55rem 1rem; border-radius: .55rem; color: #fff; background: #174f7b; border: 1px solid #174f7b; cursor: pointer; }
+  button.secondary { color: #174f7b; background: transparent; }
+  a { color: #174f7b; }
+  [role="alert"] { color: #912f36; }
+  .actions { display: flex; flex-wrap: wrap; gap: .7rem; }
+</style></head>
+<body><main><h1>${escapeHtml(title)}</h1>${body}</main></body></html>`,
+    );
+}
+
+function sameToken(expected: string, supplied: string | undefined): boolean {
+  if (!supplied) return false;
+  const left = Buffer.from(expected);
+  const right = Buffer.from(supplied);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function stateMatches(state: BrowserState) {
+  return and(
+    eq(mcpOAuthBrowserStates.uid, state.uid),
+    eq(mcpOAuthBrowserStates.csrf, state.csrf),
+    gt(mcpOAuthBrowserStates.expiresAt, new Date()),
+  );
+}
+
+function availableUser(user: User | null | undefined): user is User {
+  return !!user && user.status === "active" && !user.deletedAt;
+}
+
+async function bindVerifiedUser(
+  app: FastifyInstance,
+  state: BrowserState,
+  phone: string,
+  production: boolean,
+): Promise<User | null | undefined> {
+  const pending = and(
+    stateMatches(state),
+    eq(mcpOAuthBrowserStates.phoneNumber, phone),
+    isNull(mcpOAuthBrowserStates.userId),
+  );
+
+  return app.db.transaction(async (tx) => {
+    // A concurrent reset, verify, or expiry may have invalidated this step.
+    const [current] = await tx
+      .select({ uid: mcpOAuthBrowserStates.uid })
+      .from(mcpOAuthBrowserStates)
+      .where(pending)
+      .for("update");
+    if (!current) return undefined;
+
+    let linkedUserId: string | null = null;
+    if (production) {
+      // A row linked once authorizes only that account, even if the phone
+      // is recycled. Lock it before onboarding can create or bind a user.
+      const [enrollment] = await tx
+        .select({ userId: mcpPilotEnrollments.userId })
+        .from(mcpPilotEnrollments)
+        .where(eq(mcpPilotEnrollments.phoneNumber, phone))
+        .for("update");
+      if (!enrollment) return null;
+      linkedUserId = enrollment.userId;
+    }
+
+    const account = linkedUserId
+      ? (
+          await tx
+            .select()
+            .from(users)
+            .where(
+              and(eq(users.id, linkedUserId), eq(users.phoneNumber, phone)),
+            )
+        )[0]
+      : await getOrCreatePhoneUser(tx, phone);
+    if (!availableUser(account)) return null;
+    if (production && !linkedUserId) {
+      await tx
+        .update(mcpPilotEnrollments)
+        .set({ userId: account.id })
+        .where(eq(mcpPilotEnrollments.phoneNumber, phone));
+    }
+    await tx
+      .update(mcpOAuthBrowserStates)
+      .set({ userId: account.id })
+      .where(pending);
+    return account;
+  });
+}
+
+export async function registerMcpOAuthInteraction(
+  fastify: FastifyInstance,
+  oauth: OAuthInteractionOptions,
+) {
+  await fastify.register(async (app) => {
+    const issuer = new URL(oauth.issuer);
+    const postContexts = new WeakMap<
+      FastifyRequest,
+      {
+        interaction: OAuthInteraction;
+        state: BrowserState;
+      }
+    >();
+    const frontend = escapeHtml(
+      primaryOrigin(app.config.FRONTEND_URL).replace(/\/$/, ""),
+    );
+    const isReviewPhone = (phone: string) =>
+      oauth.production && app.config.REVIEW_PHONES.includes(phone);
+
+    app.addContentTypeParser(
+      "application/x-www-form-urlencoded",
+      { parseAs: "string", bodyLimit: 4096 },
+      (_request, body, done) => {
+        done(null, Object.fromEntries(new URLSearchParams(String(body))));
+      },
+    );
+    app.addHook("onSend", async (_request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      reply.header("Referrer-Policy", "same-origin");
+    });
+
+    async function loadInteraction(
+      request: InteractionRequest,
+      reply: FastifyReply,
+    ) {
+      if (
+        request.host !== issuer.host ||
+        `${request.protocol}:` !== issuer.protocol
+      )
+        return null;
+      try {
+        const details = await oauth.provider.interactionDetails(
+          request.raw,
+          reply.raw,
+        );
+        if (
+          details.uid === request.params.uid &&
+          details.prompt.name === "login" &&
+          !details.result
+        ) {
+          return details;
+        }
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          "error" in error &&
+          error.error === "invalid_request"
+        )) {
+          request.log.warn("Could not open MCP sign-in transaction");
+        }
+      }
+      return null;
+    }
+
+    async function loadState(uid: string) {
+      const [state] = await app.db
+        .select()
+        .from(mcpOAuthBrowserStates)
+        .where(
+          and(
+            eq(mcpOAuthBrowserStates.uid, uid),
+            gt(mcpOAuthBrowserStates.expiresAt, new Date()),
+          ),
+        );
+      return state;
+    }
+
+    async function getActiveUser(state: BrowserState) {
+      if (!state.userId) return null;
+      const user = await app.authService.getUserById(state.userId);
+      if (!availableUser(user) || isReviewPhone(user.phoneNumber)) return null;
+      if (oauth.production) {
+        const [enrolled] = await app.db
+          .select({ userId: mcpPilotEnrollments.userId })
+          .from(mcpPilotEnrollments)
+          .where(eq(mcpPilotEnrollments.userId, user.id));
+        if (!enrolled) return null;
+      }
+      return user;
+    }
+
+    async function view(
+      reply: FastifyReply,
+      interaction: OAuthInteraction,
+      state: BrowserState,
+      error?: { message: string; status: number },
+    ) {
+      const clientId = interaction.params.client_id;
+      const client =
+        typeof clientId === "string" &&
+        (await oauth.provider.Client.find(clientId));
+      const clientName = escapeHtml(
+        (client && client.clientName) || "This client",
+      );
+      const action = `/mcp/oauth/interaction/${encodeURIComponent(interaction.uid)}`;
+      const csrf = `<input type="hidden" name="csrf" value="${state.csrf}">`;
+      const alert = error
+        ? `<p role="alert">${escapeHtml(error.message)}</p>`
+        : "";
+      const status = error?.status ?? 200;
+
+      if (!state.phoneNumber) {
+        return page(
+          reply,
+          "Connect Journiful",
+          `
+          <p>Sign in or create an account to connect to ${clientName}.</p>${alert}
+          <form method="post" action="${action}/sms">
+            ${csrf}
+            <label>Phone number
+              <input name="phoneNumber" type="tel" autocomplete="tel" placeholder="+1 415 555 0123"
+                required maxlength="20">
+            </label>
+            <label>
+              <input type="checkbox" name="smsConsent" required>
+              I agree to receive text messages from Journiful: a one-time code now, and trip
+              updates, event reminders and invites after that. Message frequency varies.
+              Message and data rates may apply. Reply STOP to opt out. Consent is not required
+              to use Journiful.
+            </label>
+            <p><a href="${frontend}/sms-terms">SMS Terms</a> · <a href="${frontend}/privacy">Privacy Policy</a></p>
+            <button>Send code</button>
+          </form>`,
+          status,
+        );
+      }
+
+      if (!state.userId) {
+        return page(
+          reply,
+          "Check your texts",
+          `
+          <p>Enter the code sent to the number ending in ${escapeHtml(state.phoneNumber.slice(-4))}.</p>${alert}
+          <form method="post" action="${action}/verify">
+            ${csrf}
+            <label>Verification code
+              <input name="code" autocomplete="one-time-code" inputmode="numeric"
+                required pattern="[0-9]{6}" minlength="6" maxlength="6">
+            </label>
+            <button>Verify code</button>
+          </form>
+          <form method="post" action="${action}/sms" class="actions">
+            ${csrf}
+            <button class="secondary">Resend code</button>
+            <button class="secondary" formaction="${action}/reset">Use a different number</button>
+          </form>`,
+          status,
+        );
+      }
+
+      const user = await getActiveUser(state);
+      if (!user)
+        return page(
+          reply,
+          "Connection unavailable",
+          `<p>${pilotDenied}</p>`,
+          403,
+        );
+      if (!user.displayName.trim()) {
+        return page(
+          reply,
+          "Complete your profile",
+          `${alert}
+          <form method="post" action="${action}/profile">
+            ${csrf}
+            <label>Display name
+              <input name="displayName" autocomplete="name" required minlength="3" maxlength="50">
+            </label>
+            <button>Continue</button>
+          </form>`,
+          status,
+        );
+      }
+
+      const requestedScope = String(interaction.params.scope ?? "").split(
+        /\s+/,
+      );
+      const canWrite = requestedScope.includes("journiful:write");
+      const callback = new URL(String(interaction.params.redirect_uri));
+      const destination =
+        callback.origin === "null" ? callback.protocol : callback.origin;
+      return page(
+        reply,
+        "Allow Journiful access?",
+        `
+        <p><strong>${clientName}</strong> is requesting access as <strong>${escapeHtml(user.displayName)}</strong>.</p>
+        <p>${canWrite ? "It can view and manage trip records according to your role." : "It can view trip records according to your role."}</p>
+        <p>Return address: <code>${escapeHtml(destination)}</code></p>${alert}
+        <form method="post" action="${action}/approve" class="actions">
+          ${csrf}
+          <button>Allow access</button>
+          <button class="secondary" formaction="${action}/decline">Decline</button>
+        </form>`,
+        status,
+        /^https?:$/.test(callback.protocol) ? callback.origin : undefined,
+      );
+    }
+
+    function restartMessage(reply: FastifyReply, status = 400) {
+      return page(
+        reply,
+        "Restart Journiful sign-in",
+        "<p>This sign-in request expired or changed. Reconnect from your client to try again.</p>",
+        status,
+      );
+    }
+
+    async function preparePost(
+      request: InteractionRequest,
+      reply: FastifyReply,
+    ) {
+      if (request.headers.origin !== oauth.issuer)
+        return restartMessage(reply, 403);
+      if (
+        !request.headers["content-type"]?.startsWith(
+          "application/x-www-form-urlencoded",
+        )
+      ) {
+        return restartMessage(reply, 415);
+      }
+      const interaction = await loadInteraction(request, reply);
+      const state = interaction && (await loadState(interaction.uid));
+      if (
+        !interaction ||
+        !state ||
+        !sameToken(state.csrf, request.body?.csrf)
+      ) {
+        return restartMessage(reply, 403);
+      }
+      postContexts.set(request, { interaction, state });
+    }
+
+    app.get<InteractionRoute>(route, async (request, reply) => {
+      const interaction = await loadInteraction(request, reply);
+      if (!interaction) return restartMessage(reply);
+      let state = await loadState(interaction.uid);
+      if (!state) {
+        await app.db
+          .delete(mcpOAuthBrowserStates)
+          .where(lte(mcpOAuthBrowserStates.expiresAt, new Date()));
+        await app.db
+          .insert(mcpOAuthBrowserStates)
+          .values({
+            uid: interaction.uid,
+            csrf: randomBytes(32).toString("base64url"),
+            expiresAt: new Date(interaction.exp * 1000),
+          })
+          .onConflictDoNothing();
+        state = await loadState(interaction.uid);
+      }
+      return state ? view(reply, interaction, state) : restartMessage(reply);
+    });
+
+    function interactionRedirect(reply: FastifyReply, uid: string) {
+      return reply.redirect(
+        `/mcp/oauth/interaction/${encodeURIComponent(uid)}`,
+        303,
+      );
+    }
+
+    app.post<InteractionRoute>(
+      `${route}/sms`,
+      {
+        bodyLimit: 4096,
+        config: { rateLimit: smsRateLimitConfig },
+        preValidation: async (request, reply) => {
+          await preparePost(request, reply);
+          const context = postContexts.get(request);
+          if (context?.state.phoneNumber)
+            request.body.phoneNumber = context.state.phoneNumber;
+        },
+      },
+      async (request, reply) => {
+        const { interaction, state } = postContexts.get(request)!;
+        if (state.userId) return restartMessage(reply);
+        const parsed = requestCodeSchema.safeParse({
+          phoneNumber: request.body.phoneNumber,
+          smsConsent: !!state.phoneNumber || request.body.smsConsent === "on",
+        });
+        const phone =
+          parsed.success && validatePhoneNumber(parsed.data.phoneNumber).e164;
+        if (!phone) {
+          return view(reply, interaction, state, {
+            message: "Enter a valid phone number and select SMS consent.",
+            status: 400,
+          });
+        }
+        if (isReviewPhone(phone)) {
+          return view(reply, interaction, state, {
+            message: pilotDenied,
+            status: 403,
+          });
+        }
+        try {
+          await app.verificationService.sendCode(phone);
+        } catch {
+          request.log.warn("Could not send an MCP verification code");
+          return view(reply, interaction, state, {
+            message: "Could not send a verification code. Try again.",
+            status: 502,
+          });
+        }
+        await app.db
+          .update(mcpOAuthBrowserStates)
+          .set({ phoneNumber: phone })
+          .where(
+            and(stateMatches(state), isNull(mcpOAuthBrowserStates.userId)),
+          );
+        return interactionRedirect(reply, interaction.uid);
+      },
+    );
+
+    app.post<InteractionRoute>(
+      `${route}/verify`,
+      {
+        bodyLimit: 4096,
+        config: { rateLimit: verifyCodeRateLimitConfig },
+        preValidation: async (request, reply) => {
+          await preparePost(request, reply);
+          const context = postContexts.get(request);
+          if (context)
+            request.body.phoneNumber = context.state.phoneNumber ?? "";
+        },
+      },
+      async (request, reply) => {
+        const { interaction, state } = postContexts.get(request)!;
+        const parsed = verifyCodeSchema.safeParse({
+          phoneNumber: state.phoneNumber,
+          code: request.body.code,
+          smsConsent: true,
+        });
+        if (state.userId || !state.phoneNumber) return restartMessage(reply);
+        if (!parsed.success) {
+          return view(reply, interaction, state, {
+            message: "Enter the six-digit verification code.",
+            status: 400,
+          });
+        }
+        if (isReviewPhone(state.phoneNumber)) {
+          return view(reply, interaction, state, {
+            message: pilotDenied,
+            status: 403,
+          });
+        }
+        try {
+          await verifyPhoneCode(request, state.phoneNumber, parsed.data.code);
+        } catch (error) {
+          if (error instanceof AccountLockedError) {
+            reply.header("Retry-After", String(LOCKOUT_DURATION_MINUTES * 60));
+            return view(reply, interaction, state, {
+              message: error.message,
+              status: 429,
+            });
+          }
+          if (error instanceof InvalidCodeError) {
+            return view(reply, interaction, state, {
+              message: error.message,
+              status: 400,
+            });
+          }
+          request.log.warn("Could not check an MCP verification code");
+          return view(reply, interaction, state, {
+            message: "Could not verify the code. Try again.",
+            status: 502,
+          });
+        }
+
+        const user = await bindVerifiedUser(
+          app,
+          state,
+          state.phoneNumber,
+          oauth.production,
+        );
+        if (user === undefined) return restartMessage(reply);
+        if (!user) {
+          return view(reply, interaction, state, {
+            message: pilotDenied,
+            status: 403,
+          });
+        }
+        await finishSmsSignIn(request, user, true);
+        auditLog(request, "mcp.oauth.sms_verified", {
+          metadata: { userId: user.id },
+        });
+        return interactionRedirect(reply, interaction.uid);
+      },
+    );
+
+    const browserPost = { bodyLimit: 4096, preValidation: preparePost };
+
+    app.post<InteractionRoute>(
+      `${route}/reset`,
+      browserPost,
+      async (request, reply) => {
+        const { interaction, state } = postContexts.get(request)!;
+        if (state.userId) return restartMessage(reply);
+        await app.db
+          .update(mcpOAuthBrowserStates)
+          .set({ phoneNumber: null })
+          .where(
+            and(stateMatches(state), isNull(mcpOAuthBrowserStates.userId)),
+          );
+        return interactionRedirect(reply, interaction.uid);
+      },
+    );
+
+    app.post<InteractionRoute>(
+      `${route}/profile`,
+      browserPost,
+      async (request, reply) => {
+        const { interaction, state } = postContexts.get(request)!;
+        const user = await getActiveUser(state);
+        if (!user || user.displayName.trim()) return restartMessage(reply);
+        const profile = completeProfileSchema.safeParse({
+          displayName: request.body.displayName?.trim(),
+        });
+        if (!profile.success || profile.data.displayName.trim().length < 3) {
+          return view(reply, interaction, state, {
+            message: "Enter a display name with 3–50 characters.",
+            status: 400,
+          });
+        }
+        await app.authService.updateProfile(user.id, {
+          displayName: profile.data.displayName,
+        });
+        return interactionRedirect(reply, interaction.uid);
+      },
+    );
+
+    for (const decision of ["approve", "decline"] as const) {
+      app.post<InteractionRoute>(
+        `${route}/${decision}`,
+        browserPost,
+        async (request, reply) => {
+          const { interaction, state } = postContexts.get(request)!;
+          const user = await getActiveUser(state);
+          if (!user?.displayName.trim()) return restartMessage(reply);
+          const [consumed] = await app.db
+            .delete(mcpOAuthBrowserStates)
+            .where(stateMatches(state))
+            .returning({ uid: mcpOAuthBrowserStates.uid });
+          if (!consumed) return restartMessage(reply);
+
+          if (decision === "decline") {
+            const location = await oauth.provider.interactionResult(
+              request.raw,
+              reply.raw,
+              {
+                error: "access_denied",
+                error_description: "You declined Journiful access.",
+              },
+            );
+            return reply.redirect(location, 303);
+          }
+
+          const grant = new oauth.provider.Grant({
+            accountId: user.id,
+            clientId: String(interaction.params.client_id),
+          });
+          grant.addResourceScope(
+            oauth.resource,
+            String(interaction.params.scope),
+          );
+          const grantId = await grant.save();
+          const location = await oauth.provider.interactionResult(
+            request.raw,
+            reply.raw,
+            {
+              login: { accountId: user.id, amr: ["sms"], remember: false },
+              consent: { grantId },
+            },
+          );
+          auditLog(request, "mcp.oauth.approved", {
+            metadata: { userId: user.id },
+          });
+          return reply.redirect(location, 303);
+        },
+      );
+    }
+  });
+}

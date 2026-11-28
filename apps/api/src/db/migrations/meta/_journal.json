@@ -435,6 +435,13 @@
       "when": 1794023835219,
       "tag": "0061_lumpy_blue_blade",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1795881556394,
+      "tag": "0062_mcp_oauth",
+      "breakpoints": true
     }
   ]
 }
