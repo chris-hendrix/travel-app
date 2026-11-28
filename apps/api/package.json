@@ -20,8 +20,8 @@
     "vapid:generate": "npx web-push generate-vapid-keys"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1175.0",
-    "@aws-sdk/s3-request-presigner": "^3.1175.0",
+    "@aws-sdk/client-s3": "^3.1179.0",
+    "@aws-sdk/s3-request-presigner": "^3.1179.0",
     "@fastify/cookie": "^11.1.5",
     "@fastify/cors": "^11.4.3",
     "@fastify/error": "^4.3.0",
@@ -29,7 +29,7 @@
     "@fastify/jwt": "^10.2.4",
     "@fastify/multipart": "^10.1.9",
     "@fastify/rate-limit": "^11.3.0",
-    "@fastify/static": "^10.1.12",
+    "@fastify/static": "^11.0.0",
     "@fastify/swagger": "^9.9.5",
     "@fastify/swagger-ui": "^6.1.5",
     "@fastify/under-pressure": "^9.2.2",
@@ -48,7 +48,7 @@
     "ical-generator": "^11.1.4",
     "libphonenumber-js": "^1.13.17",
     "pg": "^8.23.1",
-    "pg-boss": "^12.38.2",
+    "pg-boss": "^12.40.0",
     "sharp": "^0.35.5",
     "twilio": "^6.3.1",
     "web-push": "^4.0.0",
