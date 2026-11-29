@@ -225,7 +225,7 @@ describe("MCP itinerary, travel, and place tools", () => {
     });
     expect(JSON.stringify(undisclosed.json<ToolResponse>().result.structuredContent)).not.toContain(outsider.user.displayName);
 
-    const sharedTrip = await app.tripService.createTrip(organizer.user.id, { name: `Mutual context ${randomUUID()}`, destination: "Porto" });
+    const sharedTrip = await app.tripService.createTrip(organizer.user.id, { name: `Mutual context ${randomUUID()}`, destination: "Porto", timezone: "Europe/Lisbon" });
     await app.db.insert(members).values({ tripId: sharedTrip.id, userId: outsider.user.id, status: "going" });
     const mutualPreview = await callMcpTool(app, organizer.token, "preview_trip_invitation", { tripId: trip.id, userIds: [outsider.user.id] });
     const mutualProposalId = mutualPreview.json<ToolResponse>().result.structuredContent.proposal.id as string;
