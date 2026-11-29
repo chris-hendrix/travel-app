@@ -191,6 +191,8 @@ describe("MCP itinerary, travel, and place tools", () => {
     const stale = await callMcpTool(app, member.token, "apply_mcp_approval", { proposalId: firstId });
     expect(stale.json<ToolResponse>().result.structuredContent.error.code).toBe("MEMBER_TRAVEL_CHANGED");
     expect((await app.memberTravelService.getMemberTravel(existing.memberTravel.id))?.arrivalLocation).toBe("REST edit");
+    const released = await app.db.query.mcpWriteProposals.findFirst({ where: eq(mcpWriteProposals.id, firstId) });
+    expect(released?.status).toBe("approved");
 
     const refreshed = await callMcpTool(app, member.token, "preview_reservation_import", { kind: "travel", tripId: trip.id, travel: { travelType: "arrival", arrivalTime: "2032-07-01T14:00:00.000Z", arrivalLocation: "LIS arrivals" } });
     const refreshedId = refreshed.json<ToolResponse>().result.structuredContent.proposal.id as string;

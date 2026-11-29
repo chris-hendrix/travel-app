@@ -99,12 +99,13 @@ export function registerProposalTools(registry: McpToolRegistry): void {
   registry.register("apply_mcp_approval", { title: "Apply an approved Journiful change", description: "Apply a pending approved reservation import, trip invitation, or trip cancellation. Safe to retry after a successful result.", inputSchema: z.strictObject({ proposalId: id }), annotations: { ...write, idempotentHint: true }, scope: "journiful:write" }, async ({ proposalId }, { app, userId }) => {
     const { proposal, replay } = await loadProposal(app, proposalId, userId);
     if (replay) return { summary: "This approved change was already applied.", data: replay };
-    const trip = await app.tripService.getTripById(proposal.tripId, userId);
-    if (!trip) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
-    if (["import_event", "import_stay", "invite"].includes(proposal.kind) && !trip.isOrganizer) throw new McpToolError("PERMISSION_DENIED", "Only trip organizers can apply this approved change.");
-    const data = proposal.payload.data as Record<string, unknown>;
-    let outcome: Record<string, unknown>;
-    switch (proposal.kind) {
+    try {
+      const trip = await app.tripService.getTripById(proposal.tripId, userId);
+      if (!trip) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
+      if (["import_event", "import_stay", "invite"].includes(proposal.kind) && !trip.isOrganizer) throw new McpToolError("PERMISSION_DENIED", "Only trip organizers can apply this approved change.");
+      const data = proposal.payload.data as Record<string, unknown>;
+      let outcome: Record<string, unknown>;
+      switch (proposal.kind) {
       case "cancel_trip":
         await app.tripService.cancelTrip(proposal.tripId, userId);
         outcome = { tripId: proposal.tripId, cancelled: true };
@@ -144,9 +145,27 @@ export function registerProposalTools(registry: McpToolRegistry): void {
         break;
       }
       default: throw new McpToolError("INVALID_PROPOSAL", "This approval type cannot be applied.");
+      }
+      const [completed] = await app.db.update(mcpWriteProposals).set({ status: "completed", outcome, decidedAt: proposal.decidedAt ?? new Date() }).where(and(eq(mcpWriteProposals.id, proposalId), eq(mcpWriteProposals.actorId, userId), eq(mcpWriteProposals.status, "applying"), isNull(mcpWriteProposals.outcome))).returning({ id: mcpWriteProposals.id });
+      if (!completed) {
+        const [latest] = await app.db.select().from(mcpWriteProposals).where(and(eq(mcpWriteProposals.id, proposalId), eq(mcpWriteProposals.actorId, userId))).limit(1);
+        if (latest?.status === "completed" && latest.outcome) return { summary: "This approved change was already applied.", data: latest.outcome };
+        throw new McpToolError("APPROVAL_IN_PROGRESS", "This approved change could not be finalized. Retry after it is available again.");
+      }
+      return { summary: "Applied the approved change.", data: outcome };
+    } catch (error) {
+      // Do not strand a proposal in `applying` when an ordinary service or
+      // authorization error rejects the operation. A successful write whose
+      // completion record failed is handled above by checking the persisted
+      // outcome before releasing this claim.
+      await app.db.update(mcpWriteProposals).set({ status: "approved" }).where(and(
+        eq(mcpWriteProposals.id, proposalId),
+        eq(mcpWriteProposals.actorId, userId),
+        eq(mcpWriteProposals.status, "applying"),
+        isNull(mcpWriteProposals.outcome),
+      ));
+      throw error;
     }
-    await app.db.update(mcpWriteProposals).set({ status: "completed", outcome, decidedAt: proposal.decidedAt ?? new Date() }).where(and(eq(mcpWriteProposals.id, proposalId), eq(mcpWriteProposals.actorId, userId), eq(mcpWriteProposals.status, "applying"), isNull(mcpWriteProposals.outcome)));
-    return { summary: "Applied the approved change.", data: outcome };
   });
 
   registry.register("suggest_trip_mutuals", { title: "Suggest trip mutuals", description: "Find Journiful mutuals an organizer can invite to a trip. No address book is accessed.", inputSchema: z.strictObject({ tripId: id, limit: z.number().int().min(1).max(25).default(20) }), annotations: read, scope: "journiful:read" }, async ({ tripId, limit }, { app, userId }) => {
