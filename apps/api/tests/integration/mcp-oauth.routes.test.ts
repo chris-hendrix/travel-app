@@ -217,6 +217,47 @@ describe("Journiful MCP OAuth", () => {
     });
   });
 
+  it("allows the browser OAuth resume form to submit only to registered callback schemes", async () => {
+    const registration = await register(local);
+    const clientId = registration.json<{ client_id: string }>().client_id;
+    const cookies = new Map<string, string>();
+    const saveCookies = (response: Awaited<ReturnType<typeof local.inject>>) => {
+      for (const cookie of response.cookies) {
+        cookies.set(cookie.name, `${cookie.name}=${cookie.value}`);
+      }
+    };
+    const host = new URL(local.oauth.issuer).host;
+    const entry = await local.inject({
+      method: "GET",
+      url: authorizationUrl(local, clientId),
+      headers: { host },
+    });
+    saveCookies(entry);
+    expect(entry.statusCode).toBe(303);
+
+    const interaction = await local.inject({
+      method: "POST",
+      url: String(entry.headers.location),
+      headers: { host, cookie: [...cookies.values()].join("; ") },
+    });
+    saveCookies(interaction);
+    expect(interaction.statusCode).toBe(303);
+
+    const resume = await local.inject({
+      method: "GET",
+      url: String(interaction.headers.location),
+      headers: {
+        host,
+        cookie: [...cookies.values()].join("; "),
+        accept: "text/html,application/xhtml+xml",
+      },
+    });
+    expect(resume.statusCode).toBe(303);
+    expect(resume.headers["content-security-policy"]).toContain("script-src 'unsafe-inline'");
+    expect(resume.headers["content-security-policy"]).toContain(`form-action ${new URL(redirect).origin}`);
+    expect(entry.headers["content-security-policy"]).toContain("form-action 'none'");
+  });
+
   it("registers native public clients and permits a different loopback port", async () => {
     const registered = await register(local);
     expect(registered.statusCode, registered.body).toBe(201);

@@ -1,6 +1,7 @@
 import { eq, and, gt } from "drizzle-orm";
 import { flightCache } from "@/db/schema/index.js";
 import type { AppDatabase } from "@/types/index.js";
+import { consumeLookupBudget } from "@/services/lookup-budget.service.js";
 import type {
   FlightLookupResponse,
   FlightLookupResult,
@@ -13,6 +14,7 @@ export interface IFlightService {
   lookupFlight(
     flightNumber: string,
     date: string,
+    userId: string,
   ): Promise<FlightLookupResponse>;
 }
 
@@ -55,6 +57,7 @@ export class FlightService implements IFlightService {
   async lookupFlight(
     flightNumber: string,
     date: string,
+    userId: string,
   ): Promise<FlightLookupResponse> {
     // 1. Return unavailable if no API key
     if (!this.apiKey) {
@@ -67,6 +70,8 @@ export class FlightService implements IFlightService {
         "Invalid flight number format. Expected airline code + number (e.g., UA123)",
       );
     }
+
+    await consumeLookupBudget(this.db, userId, "flight");
 
     // 3. Uppercase for cache key consistency
     const normalizedFlightNumber = flightNumber.toUpperCase();

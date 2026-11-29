@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { PlaceCacheService } from "@/services/place-cache.service.js";
 import { fetchPlaceDetails } from "@/services/places.service.js";
 import type { CachedPlaceDetails } from "@journiful/shared/types";
+import { consumeLookupBudget } from "@/services/lookup-budget.service.js";
 
 /**
  * Place-cache service plugin.
@@ -17,7 +18,7 @@ export default fp(
   async function placeCacheServicePlugin(fastify: FastifyInstance) {
     const placeCache = new PlaceCacheService(
       fastify.db,
-      async (provider, placeId): Promise<CachedPlaceDetails | null> => {
+      async (provider, placeId, userId): Promise<CachedPlaceDetails | null> => {
         if (provider !== "google") {
           return null;
         }
@@ -25,16 +26,16 @@ export default fp(
         if (!apiKey) {
           return null;
         }
-        try {
-          const details = await fetchPlaceDetails({
-            placeId,
-            sessionToken: randomUUID(),
-            apiKey,
-          });
-          return { v: 1 as const, ...details };
-        } catch {
-          return null;
-        }
+        // Every user-triggered cache refresh must have an authenticated
+        // account so it can be charged to the shared Places budget.
+        if (!userId) return null;
+        await consumeLookupBudget(fastify.db, userId, "places");
+        const details = await fetchPlaceDetails({
+          placeId,
+          sessionToken: randomUUID(),
+          apiKey,
+        });
+        return { v: 1 as const, ...details };
       },
       fastify.log,
     );

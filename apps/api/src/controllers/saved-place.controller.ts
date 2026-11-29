@@ -84,6 +84,7 @@ export const savedPlaceController = {
         savedPlace,
         request.server.placeCache,
         "detail",
+        userId,
       );
 
       // Return success response with 201 status
@@ -160,6 +161,7 @@ export const savedPlaceController = {
         tripId,
         request.server.placeCache,
         "list",
+        userId,
       );
 
       return reply.status(200).send({
@@ -226,6 +228,7 @@ export const savedPlaceController = {
         savedPlace,
         request.server.placeCache,
         "detail",
+        userId,
       );
       return reply.status(200).send({
         success: true,
@@ -350,6 +353,7 @@ export const savedPlaceController = {
         savedPlace,
         request.server.placeCache,
         "detail",
+        userId,
       );
       return reply.status(200).send({
         success: true,
@@ -415,6 +419,7 @@ export const savedPlaceController = {
         savedPlace,
         request.server.placeCache,
         "detail",
+        userId,
       );
       return reply.status(200).send({
         success: true,

@@ -70,6 +70,53 @@ An email or contacts connector remains in the client: send only selected,
 structured reservation fields or recipients to Journiful, never messages,
 attachments, or whole address books.
 
+For a provider-backed location, call `search_places`, choose a candidate, then
+call `get_place_details` with that candidate's ID, short name, types, and the
+search session token. Use the returned `place` fields in the matching form.
+Typed locations remain supported without a Google place ID or coordinates.
+
+| Form | Selected-place fields |
+| --- | --- |
+| Trip | `destination`, `placeProvider`, `placeId`, `placeName`, `placeAddress`, `destinationLat`, `destinationLon` |
+| Event | `location`, `placeProvider`, `placeId`, `placeName`, `placeAddress`, `locationLat`, `locationLon`; use `categoryHint` when no event type was chosen |
+| Stay | `address`, `placeProvider`, `placeId`, `placeName`, `placeAddress`, `addressLat`, `addressLon` |
+| Saved place | `name`, `address`, `placeProvider`, `placeId`, `placeType` |
+
+### Repeatable local MCP form smoke
+
+The loopback-only driver creates two disposable accounts through the real
+Journiful OAuth and SMS sign-in flow, then exercises trip, event, stay,
+travel, selected and typed saved-place, invitation, reservation-import, and cancellation tools.
+It opens the Expo web approval screen in Playwright, checks the sign-in return
+and saved decision after reload, and removes the generated accounts when it
+finishes. It requires `GOOGLE_MAPS_API_KEY` in `apps/api/.env` and the local
+fixed verification code `123456`. It refuses non-loopback API or app URLs.
+
+Start the required devcontainer and local database with `make test-up`. In one
+terminal, start the API with MCP enabled and outbound messaging credentials
+cleared for the local process:
+
+```sh
+make test-exec CMD="cd apps/api && MCP_ENABLED=true MCP_PUBLIC_ORIGIN=http://127.0.0.1:18000 PORT=18000 FRONTEND_URL=http://127.0.0.1:18081 ENABLE_FIXED_VERIFICATION_CODE=true TWILIO_ACCOUNT_SID= TWILIO_AUTH_TOKEN= TWILIO_VERIFY_SERVICE_SID= TWILIO_INVITE_MESSAGING_SERVICE_SID= FIREBASE_SERVICE_ACCOUNT= pnpm dev"
+```
+
+In a second terminal, start Expo web against that API:
+
+```sh
+make test-exec CMD="EXPO_PUBLIC_API_URL=http://127.0.0.1:18000/api pnpm --filter @journiful/mobile exec expo start --web --localhost --port 18081"
+```
+
+In a third terminal, run the smoke driver:
+
+```sh
+make test-exec CMD="cd apps/api && pnpm exec tsx scripts/mcp-form-smoke.mts"
+```
+
+The driver uses real Google Places calls for one destination and one venue.
+The flight lookup is also called once and reports whether the configured
+provider found a flight, returned no match, or was unavailable. Local test
+accounts and trip data stay in the local database; production is never used.
+
 Production is a separate, opt-in pilot. Keep `MCP_ENABLED=false` until the
 private pilot is explicitly approved. Configure the API's `MCP_PUBLIC_ORIGIN`
 as `https://api.journiful.app`, enroll each phone using the operator command,

@@ -152,6 +152,12 @@ describe("createSavedPlaceSchema", () => {
 });
 
 describe("updateSavedPlaceSchema", () => {
+  it("preserves an omitted category while accepting an explicit recategorization", () => {
+    expect(updateSavedPlaceSchema.parse({ notes: "Updated notes" })).not.toHaveProperty("placeType");
+    expect(updateSavedPlaceSchema.parse({ placeType: "misc" })).toMatchObject({ placeType: "misc" });
+    expect(createSavedPlaceSchema.parse({ name: "New place" }).placeType).toBe("misc");
+  });
+
   it("should accept an empty object (no updates)", () => {
     expect(() => updateSavedPlaceSchema.parse({})).not.toThrow();
   });

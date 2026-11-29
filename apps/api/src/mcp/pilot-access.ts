@@ -1,5 +1,6 @@
-import { and, eq } from "drizzle-orm";
-import { mcpOAuthRecords, mcpPilotEnrollments } from "@/db/schema/index.js";
+import { and, eq, isNull } from "drizzle-orm";
+import { lockMcpEnrollmentPhone } from "@/db/mcp-enrollment-lock.js";
+import { mcpOAuthRecords, mcpPilotEnrollments, users } from "@/db/schema/index.js";
 import type { AppDatabase } from "@/types/index.js";
 
 type PilotCommand =
@@ -9,8 +10,25 @@ type PilotCommand =
 
 export async function manageMcpPilot(db: AppDatabase, issuer: string, command: PilotCommand) {
   if (command.operation === "enroll") {
-    await db.insert(mcpPilotEnrollments).values({ phoneNumber: command.phone }).onConflictDoNothing();
-    return "The phone is enrolled in the MCP pilot.";
+    return db.transaction(async (tx) => {
+      await lockMcpEnrollmentPhone(tx, command.phone);
+      const [account] = await tx.select({ id: users.id }).from(users).where(and(
+        eq(users.phoneNumber, command.phone),
+        isNull(users.deletedAt),
+      )).limit(1);
+
+      if (account) {
+        await tx.insert(mcpPilotEnrollments).values({ phoneNumber: command.phone, userId: account.id })
+          .onConflictDoUpdate({
+            target: mcpPilotEnrollments.phoneNumber,
+            set: { userId: account.id },
+            setWhere: isNull(mcpPilotEnrollments.userId),
+          });
+      } else {
+        await tx.insert(mcpPilotEnrollments).values({ phoneNumber: command.phone }).onConflictDoNothing();
+      }
+      return "The phone is enrolled in the MCP pilot.";
+    });
   }
 
   return db.transaction(async (tx) => {

@@ -105,8 +105,8 @@ const baseTripSchema = z.object({
     )
     .nullable()
     .optional(),
-  allowMembersToAddEvents: z.boolean().default(false),
-  showAllMembers: z.boolean().default(false),
+  allowMembersToAddEvents: z.boolean(),
+  showAllMembers: z.boolean(),
   coOrganizerPhones: z.array(phoneNumberSchema).optional(),
   themeId: z.enum(THEME_IDS).nullable().optional(),
   themeFont: z.enum(THEME_FONT_VALUES).nullable().optional(),
@@ -127,7 +127,10 @@ const baseTripSchema = z.object({
  * - allowMembersToAddEvents: boolean (defaults to false)
  * - coOrganizerPhones: array of E.164 phone numbers (optional)
  */
-export const createTripSchema = baseTripSchema
+export const createTripSchema = baseTripSchema.extend({
+  allowMembersToAddEvents: z.boolean().default(false),
+  showAllMembers: z.boolean().default(false),
+})
   .refine(
     (data) => {
       // Cross-field validation: endDate must be >= startDate

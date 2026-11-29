@@ -6,6 +6,7 @@ import { db } from "@/config/database.js";
 import { placeCache } from "@/db/schema/index.js";
 import { sql } from "drizzle-orm";
 import type { CachedPlaceDetails } from "@journiful/shared/types";
+import { LookupRateLimitError } from "@/services/lookup-budget.service.js";
 import {
   PLACE_CACHE_SCHEMA_VERSION,
   PLACE_INLINE_REFRESH_CAP,
@@ -299,6 +300,35 @@ describe("place-cache shared-miss dedupe", () => {
       expect(map.get(`google:${placeId}`)?.name).toBe("Shared");
     } finally {
       await clearRows([placeId]);
+    }
+  });
+});
+
+describe("place-cache failure cooldown", () => {
+  it("does not negative-cache account quota rejections", async () => {
+    const id = uniq("test-pc-quota");
+    const quota = new LookupRateLimitError();
+    const fetcher = vi.fn(async () => { throw quota; });
+    const svc = new PlaceCacheService(db, fetcher);
+    try {
+      await svc.resolveMany([{ provider: "google", placeId: id }], { mode: "detail", userId: "quota-user" });
+      await svc.resolveMany([{ provider: "google", placeId: id }], { mode: "detail", userId: "quota-user" });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally {
+      await clearRows([id]);
+    }
+  });
+
+  it("briefly negative-caches provider failures", async () => {
+    const id = uniq("test-pc-provider-fail");
+    const fetcher = vi.fn(async () => { throw new Error("provider down"); });
+    const svc = new PlaceCacheService(db, fetcher);
+    try {
+      await svc.resolveMany([{ provider: "google", placeId: id }], { mode: "detail", userId: "provider-user" });
+      await svc.resolveMany([{ provider: "google", placeId: id }], { mode: "detail", userId: "provider-user" });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    } finally {
+      await clearRows([id]);
     }
   });
 });

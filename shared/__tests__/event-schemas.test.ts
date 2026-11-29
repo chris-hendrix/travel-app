@@ -438,6 +438,12 @@ describe("createEventSchema", () => {
 });
 
 describe("updateEventSchema", () => {
+  it("preserves an omitted all-day setting while accepting explicit false", () => {
+    expect(updateEventSchema.parse({ name: "Renamed event" })).not.toHaveProperty("allDay");
+    expect(updateEventSchema.parse({ allDay: false })).toMatchObject({ allDay: false });
+    expect(createEventSchema.parse({ name: "New event", eventType: "misc", startTime: "2026-07-15T12:00:00Z" }).allDay).toBe(false);
+  });
+
   it("should accept partial updates with any single field", () => {
     const partialUpdates = [
       { name: "Updated Event Name" },

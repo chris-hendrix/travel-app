@@ -107,6 +107,7 @@ export interface ISavedPlaceService {
     tripId: string,
     placeCache: PlaceCacheService,
     mode?: PlaceResolveMode,
+    userId?: string,
   ): Promise<SavedPlaceWithPlace[]>;
 
   /**
@@ -275,6 +276,7 @@ export class SavedPlaceService implements ISavedPlaceService {
     tripId: string,
     placeCache: PlaceCacheService,
     mode: PlaceResolveMode = "list",
+    userId?: string,
   ): Promise<SavedPlaceWithPlace[]> {
     const rows = await this.db
       .select()
@@ -285,7 +287,7 @@ export class SavedPlaceService implements ISavedPlaceService {
         desc(savedPlaces.createdAt),
       );
 
-    return attachPlaces(rows, placeCache, mode);
+    return attachPlaces(rows, placeCache, mode, userId);
   }
 
   /**

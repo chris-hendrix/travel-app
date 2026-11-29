@@ -13,11 +13,23 @@ const mutualsCursorSchema = z.object({
   id: z.string(),
 });
 
+function eligibleInviteeConditions(userId: string, tripId: string): ReturnType<typeof sql>[] {
+  return [
+    sql`m1.user_id = ${userId}`,
+    sql`m2.user_id IS NOT NULL`,
+    sql`u.deleted_at IS NULL`,
+    sql`NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id = ${userId} AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ${userId}))`,
+    sql`NOT EXISTS (SELECT 1 FROM members mx WHERE mx.trip_id = ${tripId} AND mx.user_id = u.id)`,
+  ];
+}
+
 /**
  * Mutuals Service Interface
  * Defines the contract for querying users who share trips with the current user
  */
 export interface IMutualsService {
+  /** Resolve only requested mutuals eligible for invitation to this trip. */
+  getEligibleInvitees(params: { userId: string; tripId: string; userIds: string[] }): Promise<Array<{ id: string; displayName: string }>>;
   /**
    * Gets all mutuals (users sharing trips) for the authenticated user
    * @param params.userId - The current user's ID
@@ -64,6 +76,23 @@ export class MutualsService implements IMutualsService {
     private permissionsService: IPermissionsService,
     _logger?: Logger,
   ) {}
+
+  async getEligibleInvitees({ userId, tripId, userIds }: { userId: string; tripId: string; userIds: string[] }): Promise<Array<{ id: string; displayName: string }>> {
+    if (userIds.length === 0) return [];
+    const where = sql.join([
+      ...eligibleInviteeConditions(userId, tripId),
+      sql`u.id IN (${sql.join(userIds.map((id) => sql`${id}`), sql`, `)})`,
+    ], sql` AND `);
+    const result = await this.db.execute<{ id: string; display_name: string }>(sql`
+      SELECT DISTINCT u.id, u.display_name
+      FROM members m1
+      JOIN members m2 ON m1.trip_id = m2.trip_id AND m1.user_id != m2.user_id
+      JOIN users u ON m2.user_id = u.id
+      WHERE ${where}
+    `);
+    const byId = new Map(result.rows.map(({ id, display_name }) => [id, { id, displayName: display_name }]));
+    return userIds.flatMap((id) => byId.has(id) ? [byId.get(id)!] : []);
+  }
 
   async getMutuals(params: {
     userId: string;
@@ -207,14 +236,7 @@ export class MutualsService implements IMutualsService {
     // invitation door will skip in silence is worse than in the mutuals list —
     // the organizer selects them, the call succeeds, and nothing arrives.
     // Raw SQL for the same reason as above.
-    const whereConditions: ReturnType<typeof sql>[] = [
-      sql`m1.user_id = ${userId}`,
-      sql`m2.user_id IS NOT NULL`,
-      sql`u.deleted_at IS NULL`,
-      sql`NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id = ${userId} AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ${userId}))`,
-      // Exclude users already in the target trip
-      sql`NOT EXISTS (SELECT 1 FROM members m2_excl WHERE m2_excl.trip_id = ${tripId} AND m2_excl.user_id = u.id)`,
-    ];
+    const whereConditions = eligibleInviteeConditions(userId, tripId);
 
     if (search) {
       whereConditions.push(

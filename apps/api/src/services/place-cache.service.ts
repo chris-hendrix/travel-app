@@ -6,6 +6,7 @@ import type {
 } from "@journiful/shared/types";
 import type { AppDatabase } from "@/types/index.js";
 import type { Logger } from "@/types/logger.js";
+import { LookupRateLimitError } from "@/services/lookup-budget.service.js";
 
 /** 30-day TTL on Google place content (Google permits caching for 30 days). */
 export const PLACE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -29,6 +30,7 @@ export type PlacePair = {
 export type PlaceFetcher = (
   provider: string,
   placeId: string,
+  userId?: string,
 ) => Promise<CachedPlaceDetails | null>;
 
 /** `list` caps inline refreshes; `detail` awaits its one miss. */
@@ -36,6 +38,8 @@ export type PlaceResolveMode = "list" | "detail";
 
 export interface ResolveManyOptions {
   mode?: PlaceResolveMode;
+  /** Authenticated caller for account-scoped provider budget. */
+  userId?: string;
 }
 
 /** Map key for a (provider, placeId) pair. */
@@ -86,6 +90,9 @@ function toSummary(placeId: string, details: CachedPlaceDetails): PlaceSummary {
  *   There is no queue, no `setImmediate`, and no unawaited promise.
  */
 export class PlaceCacheService {
+  private readonly negativeUntil = new Map<string, number>();
+  private static readonly NEGATIVE_TTL_MS = 5_000;
+  private static readonly NEGATIVE_MAX = 500;
   private readonly inFlight = new Map<
     string,
     Promise<CachedPlaceDetails | null>
@@ -107,6 +114,7 @@ export class PlaceCacheService {
   private async fetchAndStore(
     provider: string,
     placeId: string,
+    opts: ResolveManyOptions,
   ): Promise<CachedPlaceDetails | null> {
     const key = `${provider}:${placeId}`;
     const existing = this.inFlight.get(key);
@@ -116,8 +124,18 @@ export class PlaceCacheService {
     const pending = (async (): Promise<CachedPlaceDetails | null> => {
       let details: CachedPlaceDetails | null;
       try {
-        details = await this.fetcher(provider, placeId);
-      } catch {
+        details = await this.fetcher(provider, placeId, opts.userId);
+      } catch (error) {
+        // Quota rejections are not provider failures and must not poison the
+        // short negative cache; callers can retry after their window rolls.
+        if (!(error instanceof LookupRateLimitError)) {
+          this.negativeUntil.set(key, Date.now() + PlaceCacheService.NEGATIVE_TTL_MS);
+          while (this.negativeUntil.size > PlaceCacheService.NEGATIVE_MAX) {
+            const oldest = this.negativeUntil.keys().next().value;
+            if (oldest === undefined) break;
+            this.negativeUntil.delete(oldest);
+          }
+        }
         // No log here: `resolveMany` counts every miss its refresh
         // could not serve and logs once per request (F6), so one
         // line carries the failed pairs instead of one line per pair.
@@ -234,9 +252,20 @@ export class PlaceCacheService {
       0,
       mode === "list" ? PLACE_INLINE_REFRESH_CAP : 1,
     );
+    const now = Date.now();
+    const eligible: PlacePair[] = [];
+    for (const pair of toRefresh) {
+      const expiry = this.negativeUntil.get(placeKey(pair));
+      if (!expiry || expiry <= now) {
+        if (expiry) this.negativeUntil.delete(placeKey(pair));
+        eligible.push(pair);
+      } else {
+        result.set(placeKey(pair), null);
+      }
+    }
     const refreshed = await Promise.all(
-      toRefresh.map(async (pair) => {
-        const details = await this.fetchAndStore(pair.provider, pair.placeId);
+      eligible.map(async (pair) => {
+        const details = await this.fetchAndStore(pair.provider, pair.placeId, opts);
         return { pair, details };
       }),
     );

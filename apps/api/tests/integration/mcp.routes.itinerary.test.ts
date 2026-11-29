@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { env } from "@/config/env.js";
-import { invitations, members, mcpWriteProposals, trips } from "@/db/schema/index.js";
+import { invitations, members, mcpWriteProposals, trips, userBlocks } from "@/db/schema/index.js";
 import { InvitationService } from "@/services/invitation.service.js";
 import { buildTestApp } from "../helpers.js";
 import { callMcpTool, createMcpTestAccount, MCP_TEST_ORIGIN } from "../mcp-helpers.js";
@@ -95,11 +95,11 @@ describe("MCP itinerary, travel, and place tools", () => {
     const trip = await seedTrip();
     const createdEvent = await callMcpTool(app, organizer.token, "create_trip_event", {
       tripId: trip.id,
-      event: { name: "Gallery", eventType: "arts_and_entertainment", startTime: "2032-05-02T18:00:00.000Z" },
+      event: { name: "Gallery", eventType: "arts_and_entertainment", startTime: "2032-05-02T18:00:00.000Z", allDay: true },
     });
     const eventId = createdEvent.json<ToolResponse>().result.structuredContent.event.id;
     expect(createdEvent.json<ToolResponse>().result.isError).toBeUndefined();
-    expect((await callMcpTool(app, organizer.token, "update_trip_event", { eventId, changes: { name: "Museum" } })).json<ToolResponse>().result.structuredContent.event.name).toBe("Museum");
+    expect((await callMcpTool(app, organizer.token, "update_trip_event", { eventId, changes: { name: "Museum" } })).json<ToolResponse>().result.structuredContent.event).toMatchObject({ name: "Museum", allDay: true });
     expect((await callMcpTool(app, outsider.token, "update_trip_event", { eventId, changes: { name: "Hidden" } })).json<ToolResponse>().result.isError).toBe(true);
     expect((await callMcpTool(app, organizer.token, "delete_trip_event", { eventId })).json<ToolResponse>().result.isError).toBeUndefined();
 
@@ -126,13 +126,50 @@ describe("MCP itinerary, travel, and place tools", () => {
     expect((await callMcpTool(app, member.token, "delete_trip_travel", { travelId })).json<ToolResponse>().result.isError).toBeUndefined();
     expect(membership).toBeDefined();
 
-    const place = await callMcpTool(app, member.token, "save_trip_place", { tripId: trip.id, place: { name: "Cafe A" } });
+    const place = await callMcpTool(app, member.token, "save_trip_place", { tripId: trip.id, place: { name: "Cafe A", placeType: "food_and_drink" } });
     const placeId = place.json<ToolResponse>().result.structuredContent.place.id;
     expect((await callMcpTool(app, member.token, "pin_trip_place", { placeId, pinned: true })).json<ToolResponse>().result.isError).toBe(true);
     expect((await callMcpTool(app, organizer.token, "pin_trip_place", { placeId, pinned: true })).json<ToolResponse>().result.structuredContent.place.pinnedAt).toBeTruthy();
-    expect((await callMcpTool(app, member.token, "update_trip_place", { placeId, changes: { notes: "Try the pastries" } })).json<ToolResponse>().result.isError).toBeUndefined();
+    expect((await callMcpTool(app, member.token, "update_trip_place", { placeId, changes: { notes: "Try the pastries" } })).json<ToolResponse>().result.structuredContent.place).toMatchObject({ notes: "Try the pastries", placeType: "food_and_drink" });
     expect((await callMcpTool(app, outsider.token, "list_trip_places", { tripId: trip.id })).json<ToolResponse>().result.isError).toBe(true);
     expect((await callMcpTool(app, member.token, "delete_trip_place", { placeId })).json<ToolResponse>().result.isError).toBeUndefined();
+  });
+
+  it("lets only active-trip organizers resolve travelers without exposing contact details", async () => {
+    const trip = await seedTrip();
+    const memberRow = await app.db.query.members.findFirst({
+      where: and(eq(members.tripId, trip.id), eq(members.userId, member.user.id)),
+    });
+    const blocked = await createMcpTestAccount(app);
+    const blockedMember = await app.db.insert(members).values({
+      tripId: trip.id,
+      userId: blocked.user.id,
+      status: "going",
+    }).returning();
+    const guest = await app.guestMemberService.createGuest(trip.id, organizer.user.id, {
+      displayName: "Guest Traveler",
+    });
+    await app.db.insert(userBlocks).values({ blockerId: organizer.user.id, blockedId: blocked.user.id });
+
+    const listed = await callMcpTool(app, organizer.token, "list_trip_travelers", { tripId: trip.id });
+    expect(listed.json<ToolResponse>().result.isError).toBeUndefined();
+    const travelers = listed.json<ToolResponse>().result.structuredContent.travelers;
+    expect(travelers).toEqual(expect.arrayContaining([
+      { id: memberRow!.id, displayName: member.user.displayName, isGuest: false, rsvpStatus: "maybe", isOrganizer: false },
+      { id: guest.id, displayName: "Guest Traveler", isGuest: true, rsvpStatus: "no_response", isOrganizer: false },
+    ]));
+    expect(travelers).toHaveLength(3); // Organizer and the two visible travelers.
+    expect(travelers.map((traveler: Record<string, unknown>) => traveler.id)).not.toContain(blockedMember[0]!.id);
+    expect(JSON.stringify(travelers)).not.toMatch(/phone|email|handle/i);
+
+    const memberDenied = await callMcpTool(app, member.token, "list_trip_travelers", { tripId: trip.id });
+    expect(memberDenied.json<ToolResponse>().result.structuredContent.error.code).toBe("PERMISSION_DENIED");
+    const outsiderDenied = await callMcpTool(app, outsider.token, "list_trip_travelers", { tripId: trip.id });
+    expect(outsiderDenied.json<ToolResponse>().result.structuredContent.error.code).toBe("TRIP_NOT_FOUND");
+
+    await app.db.update(trips).set({ cancelled: true }).where(eq(trips.id, trip.id));
+    const cancelled = await callMcpTool(app, organizer.token, "list_trip_travelers", { tripId: trip.id });
+    expect(cancelled.json<ToolResponse>().result.structuredContent.error.code).toBe("TRIP_NOT_FOUND");
   });
 
   it("requires the proposal owner to approve a structured import in the browser and replays the result", async () => {
@@ -162,15 +199,41 @@ describe("MCP itinerary, travel, and place tools", () => {
       callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId }),
       callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId }),
     ]);
-    expect(applied.json<ToolResponse>().result.structuredContent.event).toMatchObject({ name: "Flight arrival", tripId: trip.id });
+    expect(applied.json<ToolResponse>().result.structuredContent.event).toEqual({ id: expect.any(String) });
     expect(replay.json<ToolResponse>().result.structuredContent).toEqual(applied.json<ToolResponse>().result.structuredContent);
     expect((await app.eventService.getEventsByTrip(trip.id)).filter((event) => event.name === "Flight arrival")).toHaveLength(1);
     const completed = await app.db.query.mcpWriteProposals.findFirst({ where: eq(mcpWriteProposals.id, proposalId) });
     expect(completed?.status).toBe("completed");
+    expect(completed?.payload).toEqual({});
+    const completedBrowserView = await app.inject({ method: "GET", url: `/api/mcp/approvals/${proposalId}`, headers: { authorization: `Bearer ${app.jwt.sign({ sub: organizer.user.id })}` } });
+    expect(completedBrowserView.json().proposal).toMatchObject({ summary: "This approved change was already applied.", details: {} });
+    await app.db.update(mcpWriteProposals).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(mcpWriteProposals.id, proposalId));
+    const replayAfterExpiry = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId });
+    expect(replayAfterExpiry.json<ToolResponse>().result.structuredContent).toEqual(applied.json<ToolResponse>().result.structuredContent);
+    await app.db.update(mcpWriteProposals).set({ decidedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000) }).where(eq(mcpWriteProposals.id, proposalId));
+    const expiredReplay = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId });
+    expect(expiredReplay.json<ToolResponse>().result.structuredContent.error.code).toBe("APPROVAL_EXPIRED");
   });
 
   it("previews invitations and cancellation, refuses unapproved commits, then applies approvals", async () => {
     const trip = await seedTrip();
+    const undisclosed = await callMcpTool(app, organizer.token, "preview_trip_invitation", {
+      tripId: trip.id, userIds: [outsider.user.id],
+    });
+    expect(undisclosed.json<ToolResponse>().result.structuredContent.error).toEqual({
+      code: "RECIPIENTS_UNAVAILABLE", message: "One or more selected recipients are unavailable.",
+    });
+    expect(JSON.stringify(undisclosed.json<ToolResponse>().result.structuredContent)).not.toContain(outsider.user.displayName);
+
+    const sharedTrip = await app.tripService.createTrip(organizer.user.id, { name: `Mutual context ${randomUUID()}`, destination: "Porto", timezone: "Europe/Lisbon" });
+    await app.db.insert(members).values({ tripId: sharedTrip.id, userId: outsider.user.id, status: "going" });
+    const mutualPreview = await callMcpTool(app, organizer.token, "preview_trip_invitation", { tripId: trip.id, userIds: [outsider.user.id] });
+    const mutualProposalId = mutualPreview.json<ToolResponse>().result.structuredContent.proposal.id as string;
+    const mutualApproval = await app.inject({ method: "GET", url: `/api/mcp/approvals/${mutualProposalId}`, headers: { authorization: `Bearer ${app.jwt.sign({ sub: organizer.user.id })}` } });
+    expect(mutualApproval.json().proposal.details.recipients).toEqual([{ displayName: outsider.user.displayName }]);
+    const persistedMutualProposal = await app.db.query.mcpWriteProposals.findFirst({ where: eq(mcpWriteProposals.id, mutualProposalId) });
+    expect(persistedMutualProposal?.payload.data.userIds).toEqual([outsider.user.id]);
+
     const invite = await callMcpTool(app, organizer.token, "preview_trip_invitation", {
       tripId: trip.id, phoneNumbers: [outsider.user.phoneNumber],
     });
@@ -197,8 +260,20 @@ describe("MCP itinerary, travel, and place tools", () => {
 
   it("reviews travel updates against a saved record version and refuses a stale approval", async () => {
     const trip = await seedTrip();
+    const invalidTarget = await callMcpTool(app, organizer.token, "preview_reservation_import", {
+      kind: "travel", tripId: trip.id,
+      travel: { travelType: "arrival", memberId: randomUUID(), arrivalTime: "2032-07-01T12:00:00.000Z" },
+    });
+    expect(invalidTarget.json<ToolResponse>().result.structuredContent.error.code).toBe("TRIP_NOT_FOUND");
+    const delegatedMember = await app.db.insert(members).values({ tripId: trip.id, userId: outsider.user.id, status: "going" }).returning({ id: members.id });
+    const deniedDelegation = await callMcpTool(app, member.token, "preview_reservation_import", {
+      kind: "travel", tripId: trip.id,
+      travel: { travelType: "departure", memberId: delegatedMember[0]!.id, departureTime: "2032-07-01T08:00:00.000Z", departureLocation: "must not be read" },
+    });
+    expect(deniedDelegation.json<ToolResponse>().result.structuredContent.error.code).toBe("PERMISSION_DENIED");
+    const memberRow = await app.db.query.members.findFirst({ where: and(eq(members.tripId, trip.id), eq(members.userId, member.user.id)) });
     const existing = await app.memberTravelService.createMemberTravel(member.user.id, trip.id, { travelType: "arrival", arrivalTime: "2032-07-01T12:00:00.000Z", arrivalLocation: "LIS" });
-    const first = await callMcpTool(app, member.token, "preview_reservation_import", { kind: "travel", tripId: trip.id, travel: { travelType: "arrival", arrivalTime: "2032-07-01T13:00:00.000Z", arrivalLocation: "LIS T1" } });
+    const first = await callMcpTool(app, member.token, "preview_reservation_import", { kind: "travel", tripId: trip.id, travel: { travelType: "arrival", memberId: memberRow!.id, arrivalTime: "2032-07-01T13:00:00.000Z", arrivalLocation: "LIS T1" } });
     const firstId = first.json<ToolResponse>().result.structuredContent.proposal.id as string;
     const session = app.jwt.sign({ sub: member.user.id });
     const preview = await app.inject({ method: "GET", url: `/api/mcp/approvals/${firstId}`, headers: { authorization: `Bearer ${session}` } });
@@ -215,7 +290,7 @@ describe("MCP itinerary, travel, and place tools", () => {
     const refreshedId = refreshed.json<ToolResponse>().result.structuredContent.proposal.id as string;
     await app.inject({ method: "POST", url: `/api/mcp/approvals/${refreshedId}/decision`, headers: { authorization: `Bearer ${session}`, origin: frontend, "x-journiful-approval": "1" }, payload: { decision: "approve" } });
     const applied = await callMcpTool(app, member.token, "apply_mcp_approval", { proposalId: refreshedId });
-    expect(applied.json<ToolResponse>().result.structuredContent.travel).toMatchObject({ id: existing.memberTravel.id, arrivalLocation: "LIS arrivals" });
+    expect(applied.json<ToolResponse>().result.structuredContent.travel).toEqual({ id: existing.memberTravel.id });
 
     // PostgreSQL's default timestamp can carry microseconds; an untouched
     // freshly inserted row must still match the version shown in preview.
@@ -224,7 +299,19 @@ describe("MCP itinerary, travel, and place tools", () => {
     const freshId = freshProposal.json<ToolResponse>().result.structuredContent.proposal.id as string;
     await app.inject({ method: "POST", url: `/api/mcp/approvals/${freshId}/decision`, headers: { authorization: `Bearer ${session}`, origin: frontend, "x-journiful-approval": "1" }, payload: { decision: "approve" } });
     const freshApplied = await callMcpTool(app, member.token, "apply_mcp_approval", { proposalId: freshId });
-    expect(freshApplied.json<ToolResponse>().result.structuredContent.travel).toMatchObject({ id: fresh.memberTravel.id, departureLocation: "LIS T1" });
+    expect(freshApplied.json<ToolResponse>().result.structuredContent.travel).toEqual({ id: fresh.memberTravel.id });
+
+    const delegated = await callMcpTool(app, organizer.token, "preview_reservation_import", {
+      kind: "travel", tripId: trip.id,
+      travel: { travelType: "departure", memberId: delegatedMember[0]!.id, departureTime: "2032-07-05T12:00:00.000Z", departureLocation: "LIS" },
+    });
+    const delegatedId = delegated.json<ToolResponse>().result.structuredContent.proposal.id as string;
+    const delegatedPreview = await app.inject({ method: "GET", url: `/api/mcp/approvals/${delegatedId}`, headers: { authorization: `Bearer ${app.jwt.sign({ sub: organizer.user.id })}` } });
+    expect(delegatedPreview.json().proposal.details.travelerName).toBe(outsider.user.displayName);
+    await app.inject({ method: "POST", url: `/api/mcp/approvals/${delegatedId}/decision`, headers: { authorization: `Bearer ${app.jwt.sign({ sub: organizer.user.id })}`, origin: frontend, "x-journiful-approval": "1" }, payload: { decision: "approve" } });
+    const delegatedApplied = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId: delegatedId });
+    expect(delegatedApplied.json<ToolResponse>().result.structuredContent.travel.id).toEqual(expect.any(String));
+    expect((await app.memberTravelService.getMemberTravelByTrip(trip.id)).find(({ id }) => id === delegatedApplied.json<ToolResponse>().result.structuredContent.travel.id)?.memberId).toBe(delegatedMember[0]!.id);
   });
 
   it("rolls back invitation writes when durable SMS queue insertion fails", async () => {

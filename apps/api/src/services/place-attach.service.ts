@@ -19,6 +19,7 @@ export async function attachPlaces<T extends PlacePairColumns>(
   rows: readonly T[],
   placeCache: PlaceCacheService,
   mode: PlaceResolveMode,
+  userId?: string,
 ): Promise<(T & { place: PlaceSummary | null })[]> {
   const pairs = rows
     .filter(
@@ -32,7 +33,10 @@ export async function attachPlaces<T extends PlacePairColumns>(
   try {
     resolved =
       pairs.length > 0
-        ? await placeCache.resolveMany(pairs, { mode })
+        ? await placeCache.resolveMany(pairs, {
+            mode,
+            ...(userId === undefined ? {} : { userId }),
+          })
         : new Map();
   } catch (err) {
     // A `resolveMany` throw is the DB SELECT failing, not a Google
@@ -55,7 +59,8 @@ export async function attachPlace<T extends PlacePairColumns>(
   row: T,
   placeCache: PlaceCacheService,
   mode: PlaceResolveMode,
+  userId?: string,
 ): Promise<T & { place: PlaceSummary | null }> {
-  const [attached] = await attachPlaces([row], placeCache, mode);
+  const [attached] = await attachPlaces([row], placeCache, mode, userId);
   return attached!;
 }

@@ -43,7 +43,7 @@ export const eventController = {
       const event = await eventService.createEvent(userId, tripId, data);
 
       // Resolve the linked place (detail mode: a fresh pick populates inline)
-      const withPlace = await attachPlace(event, request.server.placeCache, "detail");
+      const withPlace = await attachPlace(event, request.server.placeCache, "detail", userId);
 
       // Return success response with 201 status
       return reply.status(201).send({
@@ -129,7 +129,7 @@ export const eventController = {
       }
 
       // Resolve places in one batched query (list mode: bounded inline refresh)
-      const withPlaces = await attachPlaces(events, request.server.placeCache, "list");
+      const withPlaces = await attachPlaces(events, request.server.placeCache, "list", userId);
 
       return reply.status(200).send({
         success: true,
@@ -202,7 +202,7 @@ export const eventController = {
       }
 
       // Return success response
-      const withPlace = await attachPlace(event, request.server.placeCache, "detail");
+      const withPlace = await attachPlace(event, request.server.placeCache, "detail", userId);
       return reply.status(200).send({
         success: true,
         event: withPlace,
@@ -260,7 +260,7 @@ export const eventController = {
       );
 
       // Return success response
-      const withPlace = await attachPlace(event, request.server.placeCache, "detail");
+      const withPlace = await attachPlace(event, request.server.placeCache, "detail", userId);
       return reply.status(200).send({
         success: true,
         event: withPlace,
@@ -370,7 +370,7 @@ export const eventController = {
       const event = await request.server.eventService.restoreEvent(userId, id);
 
       // Return success response
-      const withPlace = await attachPlace(event, request.server.placeCache, "detail");
+      const withPlace = await attachPlace(event, request.server.placeCache, "detail", userId);
       return reply.status(200).send({
         success: true,
         event: withPlace,

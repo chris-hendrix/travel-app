@@ -8,11 +8,15 @@ import {
   invitations,
   mcpPilotEnrollments,
   members,
+  rateLimitEntries,
   trips,
   users,
 } from "@/db/schema/index.js";
 import { registerMcpOAuth } from "@/mcp/oauth.js";
-import { registerMcpOAuthInteraction } from "@/mcp/oauth-interaction.js";
+import {
+  consumeMcpSmsBudget,
+  registerMcpOAuthInteraction,
+} from "@/mcp/oauth-interaction.js";
 import { generateUniquePhone } from "../test-utils.js";
 
 const issuer = "https://api.mcp.test";
@@ -212,6 +216,61 @@ describe("Journiful MCP SMS account linking", () => {
       .from(mcpPilotEnrollments)
       .where(eq(mcpPilotEnrollments.phoneNumber, phoneNumber));
     expect(row?.userId).toBe(user.id);
+  });
+
+  it("blocks verification dispatch after the shared source-network budget is exhausted", async () => {
+    const { interaction, csrf } = await start();
+    for (let i = 0; i < 20; i++) {
+      expect(
+        await consumeMcpSmsBudget(app.db, headers["x-forwarded-for"]),
+      ).toMatchObject({ allowed: true });
+    }
+    const [serviceBefore] = await app.db
+      .select({ count: rateLimitEntries.count })
+      .from(rateLimitEntries)
+      .where(eq(rateLimitEntries.key, "mcp-sms:service:global"));
+    const response = await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber,
+      smsConsent: "on",
+    });
+    expect(response.statusCode).toBe(429);
+    expect(Number(response.headers["retry-after"])).toBeGreaterThan(0);
+    expect(app.verificationService.sendCode).not.toHaveBeenCalled();
+    const [serviceAfter] = await app.db
+      .select({ count: rateLimitEntries.count })
+      .from(rateLimitEntries)
+      .where(eq(rateLimitEntries.key, "mcp-sms:service:global"));
+    expect(serviceAfter?.count).toBe(serviceBefore?.count);
+  });
+
+  it("blocks verification dispatch when the service-wide SMS budget is exhausted", async () => {
+    const { interaction, csrf } = await start();
+    await app.db
+      .insert(rateLimitEntries)
+      .values({
+        key: "mcp-sms:service:global",
+        count: 300,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      })
+      .onConflictDoUpdate({
+        target: rateLimitEntries.key,
+        set: { count: 300, expiresAt: new Date(Date.now() + 60 * 60 * 1000) },
+      });
+    try {
+      const response = await request("POST", `${interaction}/sms`, {
+        csrf,
+        phoneNumber,
+        smsConsent: "on",
+      });
+      expect(response.statusCode).toBe(429);
+      expect(Number(response.headers["retry-after"])).toBeGreaterThan(0);
+      expect(app.verificationService.sendCode).not.toHaveBeenCalled();
+    } finally {
+      await app.db
+        .delete(rateLimitEntries)
+        .where(eq(rateLimitEntries.key, "mcp-sms:service:global"));
+    }
   });
 
   it("resumes browser signup, processes a pending invitation, and supports declining OAuth consent", async () => {

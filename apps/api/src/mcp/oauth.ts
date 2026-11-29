@@ -310,9 +310,31 @@ export function registerMcpOAuth(
     }
     reply.header("Referrer-Policy", "no-referrer");
     reply.header("X-Content-Type-Options", "nosniff");
+    const authorizationResume =
+      request.routeOptions.url === `${routes.authorization}/:uid`;
+    let formAction = "'none'";
+    if (authorizationResume) {
+      const uid = (request.params as { uid?: string }).uid;
+      if (uid) {
+        const interaction = await withoutQueryParameters(() =>
+          provider.Interaction.find(uid),
+        );
+        const redirectUri = interaction?.params.redirect_uri;
+        if (typeof redirectUri === "string") {
+          try {
+            formAction = new URL(redirectUri).origin;
+          } catch {
+            // The provider will reject malformed redirect URIs; keep the
+            // browser policy closed if there is no usable callback origin.
+          }
+        }
+      }
+    }
     reply.header(
       "Content-Security-Policy",
-      "default-src 'none'; frame-ancestors 'none'; form-action 'none'",
+      authorizationResume
+        ? `default-src 'none'; script-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'`
+        : "default-src 'none'; frame-ancestors 'none'; form-action 'none'",
     );
     if (secure) reply.header("Strict-Transport-Security", "max-age=31536000");
     for (const [name, value] of Object.entries(reply.getHeaders())) {
