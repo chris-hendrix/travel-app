@@ -22,7 +22,14 @@ export async function registerMcpApprovalRoutes(app: FastifyInstance): Promise<v
         if (proposal) return reply.code(410).send({ success: false, error: { code: "APPROVAL_EXPIRED", message: "This approval has expired." } });
         return reply.code(404).send({ success: false, error: { code: "APPROVAL_NOT_FOUND", message: "This approval is unavailable or expired." } });
       }
-      return { success: true, proposal: { id: proposal.id, kind: proposal.kind, status: proposal.status, summary: proposal.payload.summary, details: proposal.payload.details, expiresAt: proposal.expiresAt } };
+      return { success: true, proposal: {
+        id: proposal.id,
+        kind: proposal.kind,
+        status: proposal.status,
+        summary: proposal.status === "completed" ? "This approved change was already applied." : proposal.payload.summary,
+        details: proposal.status === "completed" ? {} : proposal.payload.details,
+        expiresAt: proposal.expiresAt,
+      } };
     });
 
     routes.post<{ Params: { id: string }; Body: { decision: "approve" | "decline" } }>("/approvals/:id/decision", {

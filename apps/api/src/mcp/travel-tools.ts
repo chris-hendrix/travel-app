@@ -62,12 +62,6 @@ export function registerTravelTools(registry: McpToolRegistry): void {
   });
   registry.register("create_trip_travel", { title: "Add trip travel", description: "Add your arrival or departure. Organizers may file travel for another member or guest. Existing legs require a fresh review instead of being overwritten.", inputSchema: z.strictObject({ tripId: id, travel: createMemberTravelSchema }), annotations: write, scope: "journiful:write" }, async ({ tripId, travel }, { app, userId }) => {
     if (!await app.tripService.getTripById(tripId, userId)) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
-    const targetMemberId = travel.memberId ?? (await app.db.select({ id: members.id }).from(members).where(and(eq(members.tripId, tripId), eq(members.userId, userId))).limit(1))[0]?.id;
-    if (!targetMemberId) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
-    const existing = await app.memberTravelService.getMemberTravelByTrip(tripId);
-    if (existing.some((leg) => leg.memberId === targetMemberId && leg.travelType === travel.travelType)) {
-      throw new McpToolError("TRAVEL_ALREADY_EXISTS", "This traveler already has a live leg in that direction. Review it before using the update tool.");
-    }
     let created;
     try {
       created = await app.memberTravelService.createMemberTravelInsertOnly(userId, tripId, travel);
@@ -80,14 +74,14 @@ export function registerTravelTools(registry: McpToolRegistry): void {
   registry.register("update_trip_travel", { title: "Update trip travel", description: "Update an existing travel leg. Members may update their own leg; organizers may update any member or guest.", inputSchema: z.strictObject({ travelId: id, changes: updateMemberTravelSchema }), annotations: write, scope: "journiful:write" }, async ({ travelId, changes }, { app, userId }) => {
     const current = await app.memberTravelService.getMemberTravel(travelId);
     if (!current) throw new McpToolError("MEMBER_TRAVEL_NOT_FOUND", "Travel leg not found.");
-    if (!await app.tripService.getTripById(current.tripId, userId)) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
+    if (!await app.tripService.getTripById(current.tripId, userId)) throw new McpToolError("MEMBER_TRAVEL_NOT_FOUND", "Travel leg not found.");
     const travel = await app.memberTravelService.updateMemberTravel(userId, travelId, changes);
     return { summary: `Updated ${travel.travelType} travel.`, data: { travel } };
   });
   registry.register("delete_trip_travel", { title: "Delete trip travel", description: "Remove a travel leg. Members may remove their own leg; organizers may remove any member or guest.", inputSchema: z.strictObject({ travelId: id }), annotations: { ...write, destructiveHint: true }, scope: "journiful:write" }, async ({ travelId }, { app, userId }) => {
     const current = await app.memberTravelService.getMemberTravel(travelId);
     if (!current) throw new McpToolError("MEMBER_TRAVEL_NOT_FOUND", "Travel leg not found.");
-    if (!await app.tripService.getTripById(current.tripId, userId)) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
+    if (!await app.tripService.getTripById(current.tripId, userId)) throw new McpToolError("MEMBER_TRAVEL_NOT_FOUND", "Travel leg not found.");
     await app.memberTravelService.deleteMemberTravel(userId, travelId);
     return { summary: "Removed travel leg.", data: { travelId } };
   });

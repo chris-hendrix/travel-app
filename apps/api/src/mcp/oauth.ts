@@ -316,7 +316,9 @@ export function registerMcpOAuth(
     if (authorizationResume) {
       const uid = (request.params as { uid?: string }).uid;
       if (uid) {
-        const interaction = await provider.Interaction.find(uid);
+        const interaction = await withoutQueryParameters(() =>
+          provider.Interaction.find(uid),
+        );
         const redirectUri = interaction?.params.redirect_uri;
         if (typeof redirectUri === "string") {
           try {

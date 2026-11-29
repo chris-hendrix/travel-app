@@ -1,6 +1,6 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { members, mcpWriteProposals, trips, users } from "@/db/schema/index.js";
+import { memberTravel, members, mcpWriteProposals, trips, users } from "@/db/schema/index.js";
 import { createInvitationsSchema, createEventSchema, createAccommodationSchema, createMemberTravelSchema } from "@journiful/shared/schemas";
 import type { CreateAccommodationInput, CreateEventInput, CreateInvitationsInput, CreateMemberTravelInput, UpdateMemberTravelInput } from "@journiful/shared/schemas";
 import type { EventService } from "@/services/event.service.js";
@@ -9,6 +9,8 @@ import type { MemberTravelService } from "@/services/member-travel.service.js";
 import type { InvitationService } from "@/services/invitation.service.js";
 import { z } from "zod";
 import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
+import { mcpApprovalReplayCutoff, minimalMcpOutcome } from "./approval-retention.js";
+import { MemberTravelConflictError } from "@/errors.js";
 
 const id = z.string().uuid();
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
@@ -42,20 +44,25 @@ export function registerProposalTools(registry: McpToolRegistry): void {
     const trip = await app.tripService.getTripById(input.tripId, userId);
     if (!trip) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
     if (input.kind !== "travel" && !trip.isOrganizer) throw new McpToolError("PERMISSION_DENIED", "Only trip organizers can import events and stays.");
-    if (input.kind === "travel" && input.travel?.memberId && !trip.isOrganizer) throw new McpToolError("PERMISSION_DENIED", "Members can import travel only for themselves.");
     const { kind, tripId, event, stay, travel } = input;
     let data: Record<string, unknown> = kind === "event" ? { event } : kind === "stay" ? { stay } : { travel };
     let details: Record<string, unknown> = { ...data, timeZone: trip.preferredTimezone };
     let summary = `Add this ${kind} reservation to ${trip.name}?`;
     if (kind === "travel" && travel) {
-      const ownMember = travel.memberId ? undefined : (await app.db.select({ id: members.id }).from(members).where(and(eq(members.tripId, tripId), eq(members.userId, userId))).limit(1))[0];
+      const ownMember = (await app.db.select({ id: members.id }).from(members).where(and(eq(members.tripId, tripId), eq(members.userId, userId))).limit(1))[0];
       const targetMemberId = travel.memberId ?? ownMember?.id;
       if (!targetMemberId) throw new McpToolError("TRIP_NOT_FOUND", "Trip member not found.");
+      if (!trip.isOrganizer && ownMember?.id !== targetMemberId) throw new McpToolError("PERMISSION_DENIED", "Members can import travel only for themselves.");
       const [targetMember] = await app.db.select({ guestDisplayName: members.guestDisplayName, displayName: users.displayName }).from(members).leftJoin(users, eq(users.id, members.userId)).where(and(eq(members.id, targetMemberId), eq(members.tripId, tripId))).limit(1);
+      if (!targetMember) throw new McpToolError("TRIP_NOT_FOUND", "Trip member not found.");
+      const travelerName = targetMember.displayName ?? targetMember.guestDisplayName ?? "Trip member";
+      const proposedTravel = { ...travel, memberId: targetMemberId };
+      data = { travel: proposedTravel };
+      details = { travelerName, ...data, timeZone: trip.preferredTimezone };
       const current = (await app.memberTravelService.getMemberTravelByTrip(tripId)).find((leg) => leg.memberId === targetMemberId && leg.travelType === travel.travelType);
       if (current) {
-        data = { travel, existingTravelId: current.id, expectedUpdatedAt: current.updatedAt.toISOString() };
-        details = { travelerName: targetMember?.displayName ?? targetMember?.guestDisplayName ?? "Trip member", current: { travelType: current.travelType, departureLocation: current.departureLocation, departureTime: current.departureTime, arrivalLocation: current.arrivalLocation, arrivalTime: current.arrivalTime, transportMode: current.transportMode, flightNumber: current.flightNumber, details: current.details }, proposed: travel, timeZone: trip.preferredTimezone };
+        data = { travel: proposedTravel, existingTravelId: current.id, expectedUpdatedAt: current.updatedAt.toISOString() };
+        details = { travelerName, current: { travelType: current.travelType, departureLocation: current.departureLocation, departureTime: current.departureTime, arrivalLocation: current.arrivalLocation, arrivalTime: current.arrivalTime, transportMode: current.transportMode, flightNumber: current.flightNumber, details: current.details }, proposed: proposedTravel, timeZone: trip.preferredTimezone };
         summary = `Update the existing ${travel.travelType} travel on ${trip.name}?`;
       }
     }
@@ -72,11 +79,14 @@ export function registerProposalTools(registry: McpToolRegistry): void {
     const trip = await app.tripService.getTripById(tripId, userId);
     if (!trip) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
     const phones = recipients.phoneNumbers ?? [];
-    const mutualRows = recipients.userIds?.length
-      ? await app.db.select({ id: users.id, displayName: users.displayName }).from(users).where(inArray(users.id, recipients.userIds))
+    const eligibleMutuals = recipients.userIds?.length
+      ? await app.mutualsService.getEligibleInvitees({ userId, tripId, userIds: recipients.userIds })
       : [];
-    const details = { phoneNumbers: phones.map((phone) => `•••${phone.slice(-4)}`), recipients: mutualRows.map(({ displayName }) => ({ displayName })) };
-    const proposal = await createProposal(app, userId, tripId, "invite", { summary: `Invite selected people to ${trip.name}?`, details, data: recipients });
+    if (eligibleMutuals.length !== (recipients.userIds?.length ?? 0)) {
+      throw new McpToolError("RECIPIENTS_UNAVAILABLE", "One or more selected recipients are unavailable.");
+    }
+    const details = { phoneNumbers: phones.map((phone) => `•••${phone.slice(-4)}`), recipients: eligibleMutuals.map(({ displayName }) => ({ displayName })) };
+    const proposal = await createProposal(app, userId, tripId, "invite", { summary: `Invite selected people to ${trip.name}?`, details, data: { ...recipients, userIds: eligibleMutuals.map(({ id }) => id) } });
     return { summary: `Review recipients and approve the invitation in Journiful: ${proposal.url}`, data: { proposal } };
   });
 
@@ -95,8 +105,15 @@ export function registerProposalTools(registry: McpToolRegistry): void {
         eq(mcpWriteProposals.id, proposalId),
         eq(mcpWriteProposals.actorId, userId),
       )).for("update").limit(1);
-      if (!proposal || proposal.expiresAt <= new Date()) throw new McpToolError("APPROVAL_EXPIRED", "This approval is unavailable or expired.");
-      if (proposal.status === "completed" && proposal.outcome) return { replay: proposal.outcome, outcome: proposal.outcome, invitationWork: null };
+      if (!proposal) throw new McpToolError("APPROVAL_EXPIRED", "This approval is unavailable or expired.");
+      if (proposal.status === "completed") {
+        if (!proposal.outcome || !proposal.decidedAt || proposal.decidedAt <= mcpApprovalReplayCutoff()) {
+          throw new McpToolError("APPROVAL_EXPIRED", "This approval is unavailable or expired.");
+        }
+        const safe = minimalMcpOutcome(proposal.kind, proposal.outcome);
+        return { replay: safe, outcome: safe, invitationWork: null };
+      }
+      if (proposal.expiresAt <= new Date()) throw new McpToolError("APPROVAL_EXPIRED", "This approval is unavailable or expired.");
       if (proposal.status !== "approved") throw new McpToolError("APPROVAL_REQUIRED", "Approve this proposal in Journiful before applying it.");
 
       // Keep a stable lock order with membership changes: trip first, then
@@ -126,17 +143,22 @@ export function registerProposalTools(registry: McpToolRegistry): void {
         break;
       case "import_event": {
         const event = await (app.eventService as EventService).createEvent(userId, proposal.tripId, data.event as CreateEventInput, tx);
-        outcome = { event };
+        outcome = { event: { id: event.id } };
         break;
       }
       case "import_stay": {
         const stay = await (app.accommodationService as AccommodationService).createAccommodation(userId, proposal.tripId, data.stay as CreateAccommodationInput, tx);
-        outcome = { stay };
+        outcome = { stay: { id: stay.id } };
         break;
       }
       case "import_travel": {
         if (typeof data.existingTravelId === "string" && typeof data.expectedUpdatedAt === "string") {
           const proposed = data.travel as CreateMemberTravelInput;
+          const [existing] = await tx.select({ memberId: memberTravel.memberId }).from(memberTravel).where(and(
+            eq(memberTravel.id, data.existingTravelId),
+            eq(memberTravel.tripId, proposal.tripId),
+          )).for("update").limit(1);
+          if (!existing || existing.memberId !== proposed.memberId) throw new McpToolError("TRIP_NOT_FOUND", "Trip member not found.");
           const { memberId: _memberId, travelType: _travelType, ...changes } = proposed;
           const updated = await (app.memberTravelService as MemberTravelService).updateMemberTravel(
             userId,
@@ -145,11 +167,16 @@ export function registerProposalTools(registry: McpToolRegistry): void {
             new Date(data.expectedUpdatedAt),
             tx,
           );
-          outcome = { travel: updated };
+          outcome = { travel: { id: updated.id } };
         } else {
-          const travel = await (app.memberTravelService as MemberTravelService).createMemberTravel(userId, proposal.tripId, data.travel as CreateMemberTravelInput, tx);
-          if (!travel.created) throw new McpToolError("TRAVEL_ALREADY_EXISTS", "A travel leg already exists. Prepare a fresh proposal after reviewing it.");
-          outcome = { travel: travel.memberTravel };
+          let travel: Awaited<ReturnType<MemberTravelService["createMemberTravel"]>>;
+          try {
+            travel = await (app.memberTravelService as MemberTravelService).createMemberTravel(userId, proposal.tripId, data.travel as CreateMemberTravelInput, tx, true);
+          } catch (error) {
+            if (error instanceof MemberTravelConflictError) throw new McpToolError("TRAVEL_ALREADY_EXISTS", "A travel leg already exists. Prepare a fresh proposal after reviewing it.");
+            throw error;
+          }
+          outcome = { travel: { id: travel.memberTravel.id } };
         }
         break;
       }
@@ -157,12 +184,13 @@ export function registerProposalTools(registry: McpToolRegistry): void {
         const recipients = data as unknown as CreateInvitationsInput;
         const inviteResult = await (app.invitationService as InvitationService).createInvitations(userId, proposal.tripId, recipients.phoneNumbers, recipients.userIds, tx);
         invitationWork = { tripId: proposal.tripId, phoneNumbers: recipients.phoneNumbers, result: inviteResult };
-        outcome = { invitations: inviteResult.invitations.map(({ id: invitationId }) => ({ id: invitationId })), addedMembers: inviteResult.addedMembers, skippedCount: inviteResult.skipped.length };
+        outcome = { invitations: inviteResult.invitations.map(({ id: invitationId }) => ({ id: invitationId })), addedMemberCount: inviteResult.addedMembers.length, skippedCount: inviteResult.skipped.length };
         break;
       }
       default: throw new McpToolError("INVALID_PROPOSAL", "This approval type cannot be applied.");
       }
-      await tx.update(mcpWriteProposals).set({ status: "completed", outcome, decidedAt: proposal.decidedAt ?? new Date() }).where(eq(mcpWriteProposals.id, proposalId));
+      outcome = minimalMcpOutcome(proposal.kind, outcome);
+      await tx.update(mcpWriteProposals).set({ status: "completed", payload: {}, outcome, decidedAt: new Date() }).where(eq(mcpWriteProposals.id, proposalId));
       return { replay: null, outcome, invitationWork };
     });
     if (cancellationWork) await app.tripService.completeTripCancellation(cancellationWork);

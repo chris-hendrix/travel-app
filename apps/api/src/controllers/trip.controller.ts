@@ -43,7 +43,7 @@ export const tripController = {
       const trip = await tripService.createTrip(userId, data);
 
       // Resolve the linked place (detail mode: a fresh pick populates inline)
-      const withPlace = await attachPlace(trip, request.server.placeCache, "detail");
+      const withPlace = await attachPlace(trip, request.server.placeCache, "detail", userId);
 
       auditLog(request, "trip.create", {
         resourceType: "trip",
@@ -102,7 +102,7 @@ export const tripController = {
       const result = await tripService.getUserTrips(userId, cursor, limit);
 
       // Resolve places in one batched query (list mode: bounded inline refresh)
-      const withPlaces = await attachPlaces(result.data, request.server.placeCache, "list");
+      const withPlaces = await attachPlaces(result.data, request.server.placeCache, "list", userId);
 
       return reply.status(200).send({
         success: true,
@@ -156,7 +156,7 @@ export const tripController = {
       const { isPreview, userRsvpStatus, isOrganizer, ...trip } = result;
 
       // Resolve the linked place (detail mode: a single miss populates inline)
-      const withPlace = await attachPlace(trip, request.server.placeCache, "detail");
+      const withPlace = await attachPlace(trip, request.server.placeCache, "detail", userId);
 
       // Return success response with membership info
       return reply.status(200).send({
@@ -219,7 +219,7 @@ export const tripController = {
       );
 
       // Resolve the linked place (detail mode: a fresh pick populates inline)
-      const withPlace = await attachPlace(trip, request.server.placeCache, "detail");
+      const withPlace = await attachPlace(trip, request.server.placeCache, "detail", userId);
 
       auditLog(request, "trip.update", {
         resourceType: "trip",
@@ -566,7 +566,7 @@ export const tripController = {
       });
 
       // Return success response
-      const withPlace = await attachPlace(updatedTrip, request.server.placeCache, "detail");
+      const withPlace = await attachPlace(updatedTrip, request.server.placeCache, "detail", userId);
       return reply.status(200).send({
         success: true,
         trip: withPlace,
@@ -643,7 +643,7 @@ export const tripController = {
       });
 
       // Return success response
-      const withPlace = await attachPlace(updatedTrip, request.server.placeCache, "detail");
+      const withPlace = await attachPlace(updatedTrip, request.server.placeCache, "detail", userId);
       return reply.status(200).send({
         success: true,
         trip: withPlace,

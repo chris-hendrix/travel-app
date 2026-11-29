@@ -11,10 +11,12 @@ import {
   paymentParticipants,
   pushSubscriptions,
   mcpPilotEnrollments,
+  mcpOAuthBrowserStates,
   mcpOAuthRecords,
 } from "@/db/schema/index.js";
 import { eq } from "drizzle-orm";
 import { UserService, DELETED_DISPLAY_NAME } from "@/services/user.service.js";
+import { manageMcpPilot } from "@/mcp/pilot-access.js";
 import { generateUniquePhone } from "../test-utils.js";
 
 /**
@@ -155,6 +157,30 @@ describe("user.service deleteAccount (Task 26)", () => {
 
     expect(await db.query.mcpPilotEnrollments.findFirst({ where: eq(mcpPilotEnrollments.phoneNumber, phone) })).toBeUndefined();
     expect(await db.query.mcpOAuthRecords.findFirst({ where: eq(mcpOAuthRecords.userId, userId) })).toBeUndefined();
+  });
+
+  it("binds operator enrollment to the account that owns the phone", async () => {
+    await db.insert(mcpPilotEnrollments).values({ phoneNumber: phone });
+    await manageMcpPilot(db, "https://mcp-test.journiful.app", { operation: "enroll", phone });
+    const bound = await db.query.mcpPilotEnrollments.findFirst({ where: eq(mcpPilotEnrollments.phoneNumber, phone) });
+    expect(bound?.userId).toBe(userId);
+  });
+
+  it("clears an unbound pilot enrollment and abandoned OAuth state when releasing a phone", async () => {
+    await db.insert(mcpPilotEnrollments).values({ phoneNumber: phone });
+    const uid = `abandoned-${userId}`;
+    await db.insert(mcpOAuthBrowserStates).values({
+      uid,
+      csrf: "fixture-csrf",
+      phoneNumber: phone,
+      expiresAt: new Date(Date.now() + 600_000),
+    });
+
+    await userService.deleteAccount(userId);
+    const [nextAccount] = await db.insert(users).values({ phoneNumber: phone, displayName: "New owner" }).returning();
+    expect(nextAccount?.id).not.toBe(userId);
+    expect(await db.query.mcpPilotEnrollments.findFirst({ where: eq(mcpPilotEnrollments.phoneNumber, phone) })).toBeUndefined();
+    expect(await db.query.mcpOAuthBrowserStates.findFirst({ where: eq(mcpOAuthBrowserStates.uid, uid) })).toBeUndefined();
   });
 
   it("moves the phone number to a deleted: tombstone and frees the number", async () => {

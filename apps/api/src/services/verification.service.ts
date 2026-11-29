@@ -57,7 +57,7 @@ export class TwilioVerificationService implements IVerificationService {
       .services(this.verifyServiceSid)
       .verifications.create({ to: phoneNumber, channel: "sms" });
 
-    this.logger?.info({ phoneNumber }, "Twilio Verify: code sent");
+    this.logger?.info("Twilio Verify: code sent");
   }
 
   async checkCode(phoneNumber: string, code: string): Promise<boolean> {
@@ -68,7 +68,7 @@ export class TwilioVerificationService implements IVerificationService {
     const approved = check.status === "approved";
 
     this.logger?.info(
-      { phoneNumber, status: check.status },
+      { status: check.status },
       "Twilio Verify: code checked",
     );
 

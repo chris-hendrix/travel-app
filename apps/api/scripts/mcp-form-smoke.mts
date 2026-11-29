@@ -465,7 +465,10 @@ async function main() {
     });
     await approveInApp(page, reservation.proposal, organizer.phone, false);
     const imported = await applyAndReplay(client, reservation.proposal.id);
-    assert.ok(JSON.stringify(imported).includes("MCP smoke reservation"));
+    const eventId = (imported.event as { id?: unknown } | undefined)?.id;
+    requireOk(typeof eventId === "string", "Applied reservation did not return an event ID");
+    const importedEvent = await client.call<{ event: { name: string } }>("get_trip_event", { eventId });
+    assert.equal(importedEvent.event.name, "MCP smoke reservation");
     await page.reload();
     await page.getByRole("button", { name: "Approve change" }).waitFor({ state: "hidden" });
 

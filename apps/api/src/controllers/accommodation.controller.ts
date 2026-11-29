@@ -47,7 +47,7 @@ export const accommodationController = {
       );
 
       // Resolve the linked place (detail mode: a fresh pick populates inline)
-      const withPlace = await attachPlace(accommodation, request.server.placeCache, "detail");
+      const withPlace = await attachPlace(accommodation, request.server.placeCache, "detail", userId);
 
       // Return success response with 201 status
       return reply.status(201).send({
@@ -115,7 +115,7 @@ export const accommodationController = {
       );
 
       // Resolve places in one batched query (list mode: bounded inline refresh)
-      const withPlaces = await attachPlaces(accommodations, request.server.placeCache, "list");
+      const withPlaces = await attachPlaces(accommodations, request.server.placeCache, "list", userId);
 
       return reply.status(200).send({
         success: true,
@@ -177,7 +177,7 @@ export const accommodationController = {
       }
 
       // Return success response
-      const withPlace = await attachPlace(accommodation, request.server.placeCache, "detail");
+      const withPlace = await attachPlace(accommodation, request.server.placeCache, "detail", userId);
       return reply.status(200).send({
         success: true,
         accommodation: withPlace,
@@ -239,7 +239,7 @@ export const accommodationController = {
         );
 
       // Return success response
-      const withPlace = await attachPlace(accommodation, request.server.placeCache, "detail");
+      const withPlace = await attachPlace(accommodation, request.server.placeCache, "detail", userId);
       return reply.status(200).send({
         success: true,
         accommodation: withPlace,
@@ -353,7 +353,7 @@ export const accommodationController = {
         );
 
       // Return success response
-      const withPlace = await attachPlace(accommodation, request.server.placeCache, "detail");
+      const withPlace = await attachPlace(accommodation, request.server.placeCache, "detail", userId);
       return reply.status(200).send({
         success: true,
         accommodation: withPlace,

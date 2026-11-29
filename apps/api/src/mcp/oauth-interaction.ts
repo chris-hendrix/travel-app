@@ -1,4 +1,5 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import { and, eq, gt, isNull, lte } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type Provider from "oidc-provider";
@@ -8,6 +9,7 @@ import {
   verifyCodeSchema,
 } from "@journiful/shared/schemas";
 import { primaryOrigin } from "@/config/env.js";
+import { incrementRateLimitCounter } from "@/db/rate-limit-counter.js";
 import {
   mcpOAuthBrowserStates,
   mcpPilotEnrollments,
@@ -26,6 +28,67 @@ import {
 import { finishSmsSignIn, verifyPhoneCode } from "@/services/phone-auth.js";
 import { auditLog } from "@/utils/audit.js";
 import { validatePhoneNumber } from "@/utils/phone.js";
+import type { AppDatabase } from "@/types/index.js";
+import { withoutQueryParameters } from "@/plugins/query-logger.js";
+
+const MCP_SMS_WINDOW_MS = 60 * 60 * 1000;
+const MCP_SMS_SOURCE_MAX = 20;
+const MCP_SMS_SERVICE_MAX = 300;
+const withoutSqlParameters = <Result>(
+  callback: (request: InteractionRequest, reply: FastifyReply) => Result,
+) =>
+  (request: InteractionRequest, reply: FastifyReply): Result =>
+    withoutQueryParameters(() => callback(request, reply));
+
+function sourceNetwork(ip: string): string {
+  const address = ip.replace(/^\[|\]$/g, "");
+  if (isIP(address) === 4) return `v4:${address}`;
+  if (isIP(address) !== 6) return "unknown";
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(address);
+  if (mapped && isIP(mapped[1]!) === 4) return `v4:${mapped[1]}`;
+  const halves = address.toLowerCase().split("::");
+  const left = halves[0] ? halves[0]!.split(":") : [];
+  const right = halves[1] ? halves[1]!.split(":") : [];
+  const groups = [
+    ...left,
+    ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"),
+    ...right,
+  ];
+  // Treat IPv4-mapped addresses as their IPv4 source, and IPv6 callers as /64.
+  const prefix = groups
+    .slice(0, 4)
+    .map((part) => Number.parseInt(part || "0", 16).toString(16))
+    .join(":");
+  return `v6:${prefix}`;
+}
+
+/** Shared database caps for MCP verification SMS; keys never contain raw network input. */
+export async function consumeMcpSmsBudget(db: AppDatabase, ip: string) {
+  const network = createHash("sha256").update(sourceNetwork(ip)).digest("hex");
+  const source = await incrementRateLimitCounter(
+    db,
+    `mcp-sms:network:${network}`,
+    MCP_SMS_WINDOW_MS,
+  );
+  if (source.current > MCP_SMS_SOURCE_MAX) {
+    return {
+      allowed: false,
+      retryAfter: Math.max(1, Math.ceil(source.ttl / 1000)),
+    };
+  }
+  const service = await incrementRateLimitCounter(
+    db,
+    "mcp-sms:service:global",
+    MCP_SMS_WINDOW_MS,
+  );
+  if (service.current > MCP_SMS_SERVICE_MAX) {
+    return {
+      allowed: false,
+      retryAfter: Math.max(1, Math.ceil(service.ttl / 1000)),
+    };
+  }
+  return { allowed: true, retryAfter: 0 };
+}
 
 type OAuthInteraction = Awaited<ReturnType<Provider["interactionDetails"]>>;
 type BrowserState = typeof mcpOAuthBrowserStates.$inferSelect;
@@ -414,26 +477,29 @@ export async function registerMcpOAuthInteraction(
       postContexts.set(request, { interaction, state });
     }
 
-    app.get<InteractionRoute>(route, async (request, reply) => {
-      const interaction = await loadInteraction(request, reply);
-      if (!interaction) return restartMessage(reply);
-      let state = await loadState(interaction.uid);
-      if (!state) {
-        await app.db
-          .delete(mcpOAuthBrowserStates)
-          .where(lte(mcpOAuthBrowserStates.expiresAt, new Date()));
-        await app.db
-          .insert(mcpOAuthBrowserStates)
-          .values({
-            uid: interaction.uid,
-            csrf: randomBytes(32).toString("base64url"),
-            expiresAt: new Date(interaction.exp * 1000),
-          })
-          .onConflictDoNothing();
-        state = await loadState(interaction.uid);
-      }
-      return state ? view(reply, interaction, state) : restartMessage(reply);
-    });
+    app.get<InteractionRoute>(
+      route,
+      withoutSqlParameters(async (request, reply) => {
+        const interaction = await loadInteraction(request, reply);
+        if (!interaction) return restartMessage(reply);
+        let state = await loadState(interaction.uid);
+        if (!state) {
+          await app.db
+            .delete(mcpOAuthBrowserStates)
+            .where(lte(mcpOAuthBrowserStates.expiresAt, new Date()));
+          await app.db
+            .insert(mcpOAuthBrowserStates)
+            .values({
+              uid: interaction.uid,
+              csrf: randomBytes(32).toString("base64url"),
+              expiresAt: new Date(interaction.exp * 1000),
+            })
+            .onConflictDoNothing();
+          state = await loadState(interaction.uid);
+        }
+        return state ? view(reply, interaction, state) : restartMessage(reply);
+      }),
+    );
 
     function interactionRedirect(reply: FastifyReply, uid: string) {
       return reply.redirect(
@@ -447,14 +513,14 @@ export async function registerMcpOAuthInteraction(
       {
         bodyLimit: 4096,
         config: { rateLimit: smsRateLimitConfig },
-        preValidation: async (request, reply) => {
+        preValidation: withoutSqlParameters(async (request, reply) => {
           await preparePost(request, reply);
           const context = postContexts.get(request);
           if (context?.state.phoneNumber)
             request.body.phoneNumber = context.state.phoneNumber;
-        },
+        }),
       },
-      async (request, reply) => {
+      withoutSqlParameters(async (request, reply) => {
         const { interaction, state } = postContexts.get(request)!;
         if (state.userId) return restartMessage(reply);
         const parsed = requestCodeSchema.safeParse({
@@ -476,6 +542,14 @@ export async function registerMcpOAuthInteraction(
           });
         }
         try {
+          const budget = await consumeMcpSmsBudget(app.db, request.ip);
+          if (!budget.allowed) {
+            reply.header("Retry-After", String(budget.retryAfter));
+            return view(reply, interaction, state, {
+              message: "Too many verification code requests. Try again later.",
+              status: 429,
+            });
+          }
           await app.verificationService.sendCode(phone);
         } catch {
           request.log.warn("Could not send an MCP verification code");
@@ -491,7 +565,7 @@ export async function registerMcpOAuthInteraction(
             and(stateMatches(state), isNull(mcpOAuthBrowserStates.userId)),
           );
         return interactionRedirect(reply, interaction.uid);
-      },
+      }),
     );
 
     app.post<InteractionRoute>(
@@ -499,14 +573,14 @@ export async function registerMcpOAuthInteraction(
       {
         bodyLimit: 4096,
         config: { rateLimit: verifyCodeRateLimitConfig },
-        preValidation: async (request, reply) => {
+        preValidation: withoutSqlParameters(async (request, reply) => {
           await preparePost(request, reply);
           const context = postContexts.get(request);
           if (context)
             request.body.phoneNumber = context.state.phoneNumber ?? "";
-        },
+        }),
       },
-      async (request, reply) => {
+      withoutSqlParameters(async (request, reply) => {
         const { interaction, state } = postContexts.get(request)!;
         const parsed = verifyCodeSchema.safeParse({
           phoneNumber: state.phoneNumber,
@@ -567,15 +641,18 @@ export async function registerMcpOAuthInteraction(
           metadata: { userId: user.id },
         });
         return interactionRedirect(reply, interaction.uid);
-      },
+      }),
     );
 
-    const browserPost = { bodyLimit: 4096, preValidation: preparePost };
+    const browserPost = {
+      bodyLimit: 4096,
+      preValidation: withoutSqlParameters(preparePost),
+    };
 
     app.post<InteractionRoute>(
       `${route}/reset`,
       browserPost,
-      async (request, reply) => {
+      withoutSqlParameters(async (request, reply) => {
         const { interaction, state } = postContexts.get(request)!;
         if (state.userId) return restartMessage(reply);
         await app.db
@@ -585,13 +662,13 @@ export async function registerMcpOAuthInteraction(
             and(stateMatches(state), isNull(mcpOAuthBrowserStates.userId)),
           );
         return interactionRedirect(reply, interaction.uid);
-      },
+      }),
     );
 
     app.post<InteractionRoute>(
       `${route}/profile`,
       browserPost,
-      async (request, reply) => {
+      withoutSqlParameters(async (request, reply) => {
         const { interaction, state } = postContexts.get(request)!;
         const user = await getActiveUser(state);
         if (!user || user.displayName.trim()) return restartMessage(reply);
@@ -608,14 +685,14 @@ export async function registerMcpOAuthInteraction(
           displayName: profile.data.displayName,
         });
         return interactionRedirect(reply, interaction.uid);
-      },
+      }),
     );
 
     for (const decision of ["approve", "decline"] as const) {
       app.post<InteractionRoute>(
         `${route}/${decision}`,
         browserPost,
-        async (request, reply) => {
+        withoutSqlParameters(async (request, reply) => {
           const { interaction, state } = postContexts.get(request)!;
           const user = await getActiveUser(state);
           if (!user?.displayName.trim()) return restartMessage(reply);
@@ -659,7 +736,7 @@ export async function registerMcpOAuthInteraction(
             metadata: { userId: user.id },
           });
           return reply.redirect(location, 303);
-        },
+        }),
       );
     }
   });

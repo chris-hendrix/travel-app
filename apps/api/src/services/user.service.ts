@@ -3,12 +3,16 @@ import {
   invitations,
   pushSubscriptions,
   mcpPilotEnrollments,
+  mcpOAuthBrowserStates,
   mcpOAuthRecords,
+  mcpWriteProposals,
   type User,
 } from "@/db/schema/index.js";
 import type { AppDatabase } from "@/types/index.js";
 import { isPhoneTombstone } from "@/lib/phone-visibility.js";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { lockMcpEnrollmentPhone } from "@/db/mcp-enrollment-lock.js";
+import { withoutQueryParameters } from "@/plugins/query-logger.js";
 import { UserNotFoundError } from "../errors.js";
 
 /**
@@ -57,21 +61,23 @@ export class UserService implements IUserService {
    * at this user intact.
    */
   async deleteAccount(userId: string): Promise<void> {
-    await this.db.transaction(async (tx) => {
-      const existing = await tx
-        .select({ id: users.id, phoneNumber: users.phoneNumber })
-        .from(users)
-        .where(eq(users.id, userId))
-        .limit(1);
-
-      if (!existing[0]) {
+    await withoutQueryParameters(() => this.db.transaction(async (tx) => {
+      const readPhone = async () => {
+        const [account] = await tx.select({ phoneNumber: users.phoneNumber })
+          .from(users).where(eq(users.id, userId)).limit(1);
+        return account?.phoneNumber;
+      };
+      let releasedNumber = await readPhone();
+      if (!releasedNumber) {
         throw new UserNotFoundError();
       }
-
-      // Read before the row is anonymized: the invitation rows below are
-      // matched on the number this account is giving up, and after the update
-      // below that number exists nowhere to match on.
-      const releasedNumber = existing[0].phoneNumber;
+      if (!isPhoneTombstone(releasedNumber)) {
+        await lockMcpEnrollmentPhone(tx, releasedNumber);
+        // Another deletion may have released the number while we waited.
+        releasedNumber = await readPhone();
+        if (!releasedNumber) throw new UserNotFoundError();
+      }
+      const liveNumber = isPhoneTombstone(releasedNumber) ? undefined : releasedNumber;
 
       // A push subscription is personal data pointing at a device; drop it
       // before the row is anonymized rather than relying on a cascade that
@@ -79,8 +85,24 @@ export class UserService implements IUserService {
       await tx
         .delete(pushSubscriptions)
         .where(eq(pushSubscriptions.userId, userId));
+      // Match verified sessions and abandoned states for the number the account is releasing.
+      // Browser interaction states precede enrollment rows in the OAuth lock order.
+      await tx.delete(mcpOAuthBrowserStates).where(or(
+        eq(mcpOAuthBrowserStates.userId, userId),
+        liveNumber === undefined ? undefined : and(
+          isNull(mcpOAuthBrowserStates.userId),
+          eq(mcpOAuthBrowserStates.phoneNumber, liveNumber),
+        ),
+      ));
+      await tx.delete(mcpPilotEnrollments).where(or(
+        eq(mcpPilotEnrollments.userId, userId),
+        liveNumber === undefined ? undefined : and(
+          isNull(mcpPilotEnrollments.userId),
+          eq(mcpPilotEnrollments.phoneNumber, liveNumber),
+        ),
+      ));
       await tx.delete(mcpOAuthRecords).where(eq(mcpOAuthRecords.userId, userId));
-      await tx.delete(mcpPilotEnrollments).where(eq(mcpPilotEnrollments.userId, userId));
+      await tx.delete(mcpWriteProposals).where(eq(mcpWriteProposals.actorId, userId));
 
       const updated: User[] = await tx
         .update(users)
@@ -118,12 +140,12 @@ export class UserService implements IUserService {
       // deletion, which is what lets the row keep its name; the reader then
       // withholds the number because the marker is not one. A repeat DELETE
       // already holds the marker and writes nothing.
-      if (!isPhoneTombstone(releasedNumber)) {
+      if (liveNumber !== undefined) {
         await tx
           .update(invitations)
           .set({ inviteePhone: `deleted:${userId}`, updatedAt: new Date() })
-          .where(eq(invitations.inviteePhone, releasedNumber));
+          .where(eq(invitations.inviteePhone, liveNumber));
       }
-    });
+    }));
   }
 }
