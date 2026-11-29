@@ -18,6 +18,13 @@ export function clearPendingMcpApproval(): void {
   try { sessionStorage.removeItem(KEY); } catch { /* Nothing to clear. */ }
 }
 
-export function afterSignInDestination(fallback: "/trips" | "/complete-profile"): "/trips" | "/complete-profile" | "/mcp/approval" {
-  return getPendingMcpApproval() ? "/mcp/approval" : fallback;
+export type SignInDestination =
+  | "/trips"
+  | "/complete-profile"
+  | { pathname: "/mcp/approval"; params: { id: string } };
+
+export function afterSignInDestination(fallback: "/trips" | "/complete-profile"): SignInDestination {
+  if (fallback === "/complete-profile") return fallback;
+  const id = getPendingMcpApproval();
+  return id ? { pathname: "/mcp/approval", params: { id } } : fallback;
 }
