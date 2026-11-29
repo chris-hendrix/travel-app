@@ -8,7 +8,7 @@ import type {
   CreateAccommodationInput,
   UpdateAccommodationInput,
 } from "@journiful/shared/schemas";
-import type { AppDatabase } from "@/types/index.js";
+import type { AppDatabase, AppDatabaseExecutor } from "@/types/index.js";
 import type { IPermissionsService } from "./permissions.service.js";
 import {
   applyPlaceBlockPatch,
@@ -41,6 +41,7 @@ export interface IAccommodationService {
     userId: string,
     tripId: string,
     data: CreateAccommodationInput,
+    executor?: AppDatabaseExecutor,
   ): Promise<Accommodation>;
 
   /**
@@ -127,6 +128,7 @@ export class AccommodationService implements IAccommodationService {
     userId: string,
     tripId: string,
     data: CreateAccommodationInput,
+    executor: AppDatabaseExecutor = this.db,
   ): Promise<Accommodation> {
     // Check if user can add accommodations to this trip (organizer only)
     const canAdd = await this.permissionsService.canAddAccommodation(
@@ -135,7 +137,7 @@ export class AccommodationService implements IAccommodationService {
     );
     if (!canAdd) {
       // Check if trip exists for better error message - select only id column
-      const tripExists = await this.db
+      const tripExists = await executor
         .select({ id: trips.id })
         .from(trips)
         .where(eq(trips.id, tripId))
@@ -162,7 +164,7 @@ export class AccommodationService implements IAccommodationService {
     }
 
     // Check accommodation count limit
-    const [accCount] = await this.db
+    const [accCount] = await executor
       .select({ value: count() })
       .from(accommodations)
       .where(
@@ -178,7 +180,7 @@ export class AccommodationService implements IAccommodationService {
     }
 
     // Create the accommodation
-    const [accommodation] = await this.db
+    const [accommodation] = await executor
       .insert(accommodations)
       .values({
         tripId,

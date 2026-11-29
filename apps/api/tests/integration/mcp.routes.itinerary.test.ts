@@ -146,10 +146,13 @@ describe("MCP itinerary, travel, and place tools", () => {
     const decision = await app.inject({ method: "POST", url: `/api/mcp/approvals/${proposalId}/decision`, headers: { authorization: `Bearer ${organizerSession}`, origin: "http://localhost:8081", "x-journiful-approval": "1" }, payload: { decision: "approve" } });
     expect(decision.statusCode).toBe(200);
 
-    const applied = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId });
+    const [applied, replay] = await Promise.all([
+      callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId }),
+      callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId }),
+    ]);
     expect(applied.json<ToolResponse>().result.structuredContent.event).toMatchObject({ name: "Flight arrival", tripId: trip.id });
-    const replay = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId });
     expect(replay.json<ToolResponse>().result.structuredContent).toEqual(applied.json<ToolResponse>().result.structuredContent);
+    expect((await app.eventService.getEventsByTrip(trip.id)).filter((event) => event.name === "Flight arrival")).toHaveLength(1);
     const completed = await app.db.query.mcpWriteProposals.findFirst({ where: eq(mcpWriteProposals.id, proposalId) });
     expect(completed?.status).toBe("completed");
   });
@@ -216,5 +219,31 @@ describe("MCP itinerary, travel, and place tools", () => {
       expect.objectContaining({ db: expect.any(Object) }),
     );
     expect(await app.db.query.invitations.findFirst({ where: and(eq(invitations.tripId, trip.id), eq(invitations.inviteePhone, phoneNumber)) })).toBeUndefined();
+  });
+
+  it("rolls back an approved MCP invite and its outcome when durable SMS insertion fails", async () => {
+    const trip = await seedTrip();
+    const phoneNumber = generateUniquePhone();
+    const preview = await callMcpTool(app, organizer.token, "preview_trip_invitation", { tripId: trip.id, phoneNumbers: [phoneNumber] });
+    const proposalId = preview.json<ToolResponse>().result.structuredContent.proposal.id as string;
+    const session = app.jwt.sign({ sub: organizer.user.id });
+    await app.inject({ method: "POST", url: `/api/mcp/approvals/${proposalId}/decision`, headers: { authorization: `Bearer ${session}`, origin: frontend, "x-journiful-approval": "1" }, payload: { decision: "approve" } });
+
+    const originalService = app.invitationService;
+    const insert = vi.fn().mockRejectedValue(new Error("queue unavailable"));
+    app.invitationService = new InvitationService(
+      app.db, app.permissionsService, app.smsService, app.notificationService,
+      app.log, { insert } as never, frontend, app.guestMemberService,
+    );
+    try {
+      const applied = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId });
+      expect(applied.json<ToolResponse>().result.isError).toBe(true);
+      const persisted = await app.db.query.mcpWriteProposals.findFirst({ where: eq(mcpWriteProposals.id, proposalId) });
+      expect(persisted?.status).toBe("approved");
+      expect(persisted?.outcome).toBeNull();
+      expect(await app.db.query.invitations.findFirst({ where: and(eq(invitations.tripId, trip.id), eq(invitations.inviteePhone, phoneNumber)) })).toBeUndefined();
+    } finally {
+      app.invitationService = originalService;
+    }
   });
 });

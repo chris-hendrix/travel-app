@@ -8,7 +8,7 @@ import {
   type Invitation as DBInvitation,
 } from "@/db/schema/index.js";
 import { eq, and, inArray, isNotNull, isNull, count, sql } from "drizzle-orm";
-import type { AppDatabase } from "@/types/index.js";
+import type { AppDatabase, AppTransaction } from "@/types/index.js";
 import type { IPermissionsService } from "./permissions.service.js";
 import type { ISMSService } from "./sms.service.js";
 import type { INotificationService } from "./notification.service.js";
@@ -103,11 +103,19 @@ export interface IInvitationService {
     tripId: string,
     phoneNumbers: string[],
     userIds?: string[],
+    transaction?: AppTransaction,
   ): Promise<{
     invitations: DBInvitation[];
     skipped: string[];
     addedMembers: { userId: string; displayName: string }[];
   }>;
+
+  completeMcpInvitations(
+    userId: string,
+    tripId: string,
+    phoneNumbers: string[],
+    result: { invitations: DBInvitation[]; skipped: string[]; addedMembers: { userId: string; displayName: string }[] },
+  ): Promise<void>;
 
   /**
    * Gets all invitations for a trip
@@ -265,6 +273,7 @@ export class InvitationService implements IInvitationService {
     tripId: string,
     phoneNumbers: string[],
     userIds: string[] = [],
+    transaction?: AppTransaction,
   ): Promise<{
     invitations: DBInvitation[];
     skipped: string[];
@@ -327,7 +336,7 @@ export class InvitationService implements IInvitationService {
     // Track phone-based auto-added users for sms_invite notifications
     const phoneAutoAddedUserIds: string[] = [];
 
-    await this.db.transaction(async (tx) => {
+    const writeInvitations = async (tx: AppTransaction) => {
       // Count current members
       const countResult = await tx
         .select({ value: count() })
@@ -809,7 +818,15 @@ export class InvitationService implements IInvitationService {
           });
         }
       }
-    });
+    };
+    if (transaction) await writeInvitations(transaction);
+    else await this.db.transaction(writeInvitations);
+
+    // With a caller-owned transaction, let that caller commit first. In
+    // particular, notification inserts cannot reference membership rows that
+    // are still uncommitted on this connection.
+    createdInvitations = [...createdInvitations, ...mutualCreatedInvitations];
+    if (transaction) return { invitations: createdInvitations, skipped, addedMembers };
 
     // Tests and isolated installations without pg-boss retain the existing
     // best-effort inline fallback. Production queues are committed above.
@@ -830,9 +847,6 @@ export class InvitationService implements IInvitationService {
         );
       }
     }
-
-    // Merge mutual invitations into createdInvitations for the return value
-    createdInvitations = [...createdInvitations, ...mutualCreatedInvitations];
 
     // Send sms_invite notifications for existing users auto-added via phone
     for (const autoAddedUserId of phoneAutoAddedUserIds) {
@@ -869,8 +883,52 @@ export class InvitationService implements IInvitationService {
         this.logger?.error(err, "Failed to send mutual_invite notification");
       }
     }
-
     return { invitations: createdInvitations, skipped, addedMembers };
+  }
+
+  /** Dispatch invitation side effects after an MCP-owned transaction commits. */
+  async completeMcpInvitations(
+    userId: string,
+    tripId: string,
+    phoneNumbers: string[],
+    result: { invitations: DBInvitation[]; skipped: string[]; addedMembers: { userId: string; displayName: string }[] },
+  ): Promise<void> {
+    const [inviter] = await this.db.select({ displayName: users.displayName }).from(users).where(eq(users.id, userId)).limit(1);
+    const [trip] = await this.db.select({ name: trips.name }).from(trips).where(eq(trips.id, tripId)).limit(1);
+    const safeName = (inviter?.displayName ?? "Someone").slice(0, 20);
+    const safeTrip = (trip?.name ?? "a trip").slice(0, 30);
+
+    if (!this.boss) {
+      for (const invitation of result.invitations) {
+        await this.smsService.sendMessage(
+          invitation.inviteePhone,
+          `${safeName} invited you to "${safeTrip}" on Journiful!\n${this.frontendUrl}/invite?id=${invitation.id}`,
+          "invite",
+        );
+      }
+    }
+
+    if (result.addedMembers.length === 0) return;
+    const addedById = new Map(result.addedMembers.map((member) => [member.userId, member]));
+    const usersById = await this.db.select({ id: users.id, phoneNumber: users.phoneNumber }).from(users).where(inArray(users.id, [...addedById.keys()]));
+    const phoneSet = new Set(phoneNumbers);
+    for (const user of usersById) {
+      const added = addedById.get(user.id);
+      if (!added) continue;
+      try {
+        const viaPhone = phoneSet.has(user.phoneNumber);
+        await this.notificationService.createNotification({
+          userId: added.userId,
+          tripId,
+          type: viaPhone ? "sms_invite" : "mutual_invite",
+          title: "Trip invitation",
+          body: `${safeName} invited you to ${safeTrip}`,
+          data: { inviterId: userId },
+        });
+      } catch (err) {
+        this.logger?.error(err, "Failed to send invitation notification");
+      }
+    }
   }
 
   /**

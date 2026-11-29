@@ -1,8 +1,12 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { members, mcpWriteProposals } from "@/db/schema/index.js";
+import { members, mcpWriteProposals, trips } from "@/db/schema/index.js";
 import { createInvitationsSchema, createEventSchema, createAccommodationSchema, createMemberTravelSchema } from "@journiful/shared/schemas";
 import type { CreateAccommodationInput, CreateEventInput, CreateInvitationsInput, CreateMemberTravelInput, UpdateMemberTravelInput } from "@journiful/shared/schemas";
+import type { EventService } from "@/services/event.service.js";
+import type { AccommodationService } from "@/services/accommodation.service.js";
+import type { MemberTravelService } from "@/services/member-travel.service.js";
+import type { InvitationService } from "@/services/invitation.service.js";
 import { z } from "zod";
 import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
 
@@ -31,23 +35,6 @@ async function createProposal(app: FastifyInstance, actorId: string, tripId: str
   const url = new URL("/mcp/approval", origin);
   url.searchParams.set("id", proposal.id);
   return { id: proposal.id, url: url.toString(), expiresAt };
-}
-
-async function loadProposal(app: FastifyInstance, id: string, actorId: string) {
-  const [proposal] = await app.db.select().from(mcpWriteProposals).where(and(eq(mcpWriteProposals.id, id), eq(mcpWriteProposals.actorId, actorId))).limit(1);
-  if (!proposal || proposal.expiresAt <= new Date()) throw new McpToolError("APPROVAL_EXPIRED", "This approval is unavailable or expired.");
-  if (proposal.status === "completed" && proposal.outcome) return { proposal, replay: proposal.outcome };
-  if (proposal.status !== "approved") throw new McpToolError("APPROVAL_REQUIRED", "Approve this proposal in Journiful before applying it.");
-  const [claimed] = await app.db.update(mcpWriteProposals).set({ status: "applying" }).where(and(
-    eq(mcpWriteProposals.id, id), eq(mcpWriteProposals.actorId, actorId),
-    eq(mcpWriteProposals.status, "approved"),
-  )).returning();
-  if (!claimed) {
-    const [latest] = await app.db.select().from(mcpWriteProposals).where(eq(mcpWriteProposals.id, id)).limit(1);
-    if (latest?.status === "completed" && latest.outcome) return { proposal: latest, replay: latest.outcome };
-    throw new McpToolError("APPROVAL_IN_PROGRESS", "This approved change is already being applied.");
-  }
-  return { proposal: claimed, replay: null };
 }
 
 export function registerProposalTools(registry: McpToolRegistry): void {
@@ -97,26 +84,49 @@ export function registerProposalTools(registry: McpToolRegistry): void {
   });
 
   registry.register("apply_mcp_approval", { title: "Apply an approved Journiful change", description: "Apply a pending approved reservation import, trip invitation, or trip cancellation. Safe to retry after a successful result.", inputSchema: z.strictObject({ proposalId: id }), annotations: { ...write, idempotentHint: true }, scope: "journiful:write" }, async ({ proposalId }, { app, userId }) => {
-    const { proposal, replay } = await loadProposal(app, proposalId, userId);
-    if (replay) return { summary: "This approved change was already applied.", data: replay };
-    try {
-      const trip = await app.tripService.getTripById(proposal.tripId, userId);
-      if (!trip) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
-      if (["import_event", "import_stay", "invite"].includes(proposal.kind) && !trip.isOrganizer) throw new McpToolError("PERMISSION_DENIED", "Only trip organizers can apply this approved change.");
+    let cancellationWork: Awaited<ReturnType<typeof app.tripService.cancelTripInTransaction>> = null;
+    const result = await app.db.transaction(async (tx) => {
+      let invitationWork: { tripId: string; phoneNumbers: string[]; result: Awaited<ReturnType<InvitationService["createInvitations"]>> } | null = null;
+      const [proposal] = await tx.select().from(mcpWriteProposals).where(and(
+        eq(mcpWriteProposals.id, proposalId),
+        eq(mcpWriteProposals.actorId, userId),
+      )).for("update").limit(1);
+      if (!proposal || proposal.expiresAt <= new Date()) throw new McpToolError("APPROVAL_EXPIRED", "This approval is unavailable or expired.");
+      if (proposal.status === "completed" && proposal.outcome) return { replay: proposal.outcome, outcome: proposal.outcome, invitationWork: null };
+      if (proposal.status !== "approved") throw new McpToolError("APPROVAL_REQUIRED", "Approve this proposal in Journiful before applying it.");
+
+      // Keep a stable lock order with membership changes: trip first, then
+      // the actor's membership. If either lock waits, the permission checks
+      // below observe the committed state after the competing write.
+      const [trip] = await tx.select({ id: trips.id, name: trips.name, createdBy: trips.createdBy, cancelled: trips.cancelled, allowMembersToAddEvents: trips.allowMembersToAddEvents })
+        .from(trips).where(eq(trips.id, proposal.tripId)).for("update").limit(1);
+      if (!trip || trip.cancelled) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
+      const [actorMember] = await tx.select({ id: members.id, isOrganizer: members.isOrganizer, status: members.status })
+        .from(members).where(and(eq(members.tripId, proposal.tripId), eq(members.userId, userId))).for("update").limit(1);
+      const isOrganizer = trip.createdBy === userId || actorMember?.isOrganizer === true;
+      if (["cancel_trip", "import_stay", "invite"].includes(proposal.kind) && !isOrganizer) {
+        throw new McpToolError("PERMISSION_DENIED", "Only trip organizers can apply this approved change.");
+      }
+      if (proposal.kind === "import_event" && !isOrganizer && (actorMember?.status !== "going" || !trip.allowMembersToAddEvents)) {
+        throw new McpToolError("PERMISSION_DENIED", "Only organizers and members allowed by trip settings can add events.");
+      }
+      if (proposal.kind === "import_travel" && !actorMember) {
+        throw new McpToolError("PERMISSION_DENIED", "Only trip members can add travel.");
+      }
       const data = proposal.payload.data as Record<string, unknown>;
       let outcome: Record<string, unknown>;
       switch (proposal.kind) {
       case "cancel_trip":
-        await app.tripService.cancelTrip(proposal.tripId, userId);
+        cancellationWork = await app.tripService.cancelTripInTransaction(proposal.tripId, userId, tx);
         outcome = { tripId: proposal.tripId, cancelled: true };
         break;
       case "import_event": {
-        const event = await app.eventService.createEvent(userId, proposal.tripId, data.event as CreateEventInput);
+        const event = await (app.eventService as EventService).createEvent(userId, proposal.tripId, data.event as CreateEventInput, tx);
         outcome = { event };
         break;
       }
       case "import_stay": {
-        const stay = await app.accommodationService.createAccommodation(userId, proposal.tripId, data.stay as CreateAccommodationInput);
+        const stay = await (app.accommodationService as AccommodationService).createAccommodation(userId, proposal.tripId, data.stay as CreateAccommodationInput, tx);
         outcome = { stay };
         break;
       }
@@ -124,15 +134,16 @@ export function registerProposalTools(registry: McpToolRegistry): void {
         if (typeof data.existingTravelId === "string" && typeof data.expectedUpdatedAt === "string") {
           const proposed = data.travel as CreateMemberTravelInput;
           const { memberId: _memberId, travelType: _travelType, ...changes } = proposed;
-          const updated = await app.memberTravelService.updateMemberTravel(
+          const updated = await (app.memberTravelService as MemberTravelService).updateMemberTravel(
             userId,
             data.existingTravelId,
             changes as UpdateMemberTravelInput,
             new Date(data.expectedUpdatedAt),
+            tx,
           );
           outcome = { travel: updated };
         } else {
-          const travel = await app.memberTravelService.createMemberTravel(userId, proposal.tripId, data.travel as CreateMemberTravelInput);
+          const travel = await (app.memberTravelService as MemberTravelService).createMemberTravel(userId, proposal.tripId, data.travel as CreateMemberTravelInput, tx);
           if (!travel.created) throw new McpToolError("TRAVEL_ALREADY_EXISTS", "A travel leg already exists. Prepare a fresh proposal after reviewing it.");
           outcome = { travel: travel.memberTravel };
         }
@@ -140,32 +151,20 @@ export function registerProposalTools(registry: McpToolRegistry): void {
       }
       case "invite": {
         const recipients = data as unknown as CreateInvitationsInput;
-        const result = await app.invitationService.createInvitations(userId, proposal.tripId, recipients.phoneNumbers, recipients.userIds);
-        outcome = { invitations: result.invitations.map(({ id: invitationId }) => ({ id: invitationId })), addedMembers: result.addedMembers, skippedCount: result.skipped.length };
+        const inviteResult = await (app.invitationService as InvitationService).createInvitations(userId, proposal.tripId, recipients.phoneNumbers, recipients.userIds, tx);
+        invitationWork = { tripId: proposal.tripId, phoneNumbers: recipients.phoneNumbers, result: inviteResult };
+        outcome = { invitations: inviteResult.invitations.map(({ id: invitationId }) => ({ id: invitationId })), addedMembers: inviteResult.addedMembers, skippedCount: inviteResult.skipped.length };
         break;
       }
       default: throw new McpToolError("INVALID_PROPOSAL", "This approval type cannot be applied.");
       }
-      const [completed] = await app.db.update(mcpWriteProposals).set({ status: "completed", outcome, decidedAt: proposal.decidedAt ?? new Date() }).where(and(eq(mcpWriteProposals.id, proposalId), eq(mcpWriteProposals.actorId, userId), eq(mcpWriteProposals.status, "applying"), isNull(mcpWriteProposals.outcome))).returning({ id: mcpWriteProposals.id });
-      if (!completed) {
-        const [latest] = await app.db.select().from(mcpWriteProposals).where(and(eq(mcpWriteProposals.id, proposalId), eq(mcpWriteProposals.actorId, userId))).limit(1);
-        if (latest?.status === "completed" && latest.outcome) return { summary: "This approved change was already applied.", data: latest.outcome };
-        throw new McpToolError("APPROVAL_IN_PROGRESS", "This approved change could not be finalized. Retry after it is available again.");
-      }
-      return { summary: "Applied the approved change.", data: outcome };
-    } catch (error) {
-      // Do not strand a proposal in `applying` when an ordinary service or
-      // authorization error rejects the operation. A successful write whose
-      // completion record failed is handled above by checking the persisted
-      // outcome before releasing this claim.
-      await app.db.update(mcpWriteProposals).set({ status: "approved" }).where(and(
-        eq(mcpWriteProposals.id, proposalId),
-        eq(mcpWriteProposals.actorId, userId),
-        eq(mcpWriteProposals.status, "applying"),
-        isNull(mcpWriteProposals.outcome),
-      ));
-      throw error;
-    }
+      await tx.update(mcpWriteProposals).set({ status: "completed", outcome, decidedAt: proposal.decidedAt ?? new Date() }).where(eq(mcpWriteProposals.id, proposalId));
+      return { replay: null, outcome, invitationWork };
+    });
+    if (cancellationWork) await app.tripService.completeTripCancellation(cancellationWork);
+    if (result.invitationWork) await (app.invitationService as InvitationService).completeMcpInvitations(userId, result.invitationWork.tripId, result.invitationWork.phoneNumbers, result.invitationWork.result);
+    if (result.replay) return { summary: "This approved change was already applied.", data: result.replay };
+    return { summary: "Applied the approved change.", data: result.outcome };
   });
 
   registry.register("suggest_trip_mutuals", { title: "Suggest trip mutuals", description: "Find Journiful mutuals an organizer can invite to a trip. No address book is accessed.", inputSchema: z.strictObject({ tripId: id, limit: z.number().int().min(1).max(25).default(20) }), annotations: read, scope: "journiful:read" }, async ({ tripId, limit }, { app, userId }) => {

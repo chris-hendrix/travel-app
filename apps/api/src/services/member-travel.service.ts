@@ -22,7 +22,7 @@ import {
   rankTravelLocations,
   MY_TRAVEL_LOCATIONS_LIMIT,
 } from "@journiful/shared/utils";
-import type { AppDatabase } from "@/types/index.js";
+import type { AppDatabase, AppDatabaseExecutor } from "@/types/index.js";
 import type { IPermissionsService } from "./permissions.service.js";
 import {
   MemberTravelNotFoundError,
@@ -102,6 +102,7 @@ export interface IMemberTravelService {
     userId: string,
     tripId: string,
     data: CreateMemberTravelInput,
+    executor?: AppDatabaseExecutor,
   ): Promise<CreateMemberTravelResult>;
 
   /**
@@ -145,6 +146,7 @@ export interface IMemberTravelService {
     memberTravelId: string,
     data: UpdateMemberTravelInput,
     expectedUpdatedAt?: Date,
+    executor?: AppDatabaseExecutor,
   ): Promise<MemberTravel>;
 
   /**
@@ -213,6 +215,7 @@ export class MemberTravelService implements IMemberTravelService {
     userId: string,
     tripId: string,
     data: CreateMemberTravelInput,
+    executor: AppDatabaseExecutor = this.db,
   ): Promise<CreateMemberTravelResult> {
     // Check if user can add member travel to this trip (any member can)
     const canAdd = await this.permissionsService.canAddMemberTravel(
@@ -221,7 +224,7 @@ export class MemberTravelService implements IMemberTravelService {
     );
     if (!canAdd) {
       // Check if trip exists for better error message - select only id column
-      const tripExists = await this.db
+      const tripExists = await executor
         .select({ id: trips.id })
         .from(trips)
         .where(eq(trips.id, tripId))
@@ -249,7 +252,7 @@ export class MemberTravelService implements IMemberTravelService {
       // organizer outright was what stopped a regular member filing their
       // own travel, which is the case `canAddMemberTravel` above already
       // answered yes to ("any member can").
-      const [ownMember] = await this.db
+      const [ownMember] = await executor
         .select({ id: members.id })
         .from(members)
         .where(and(eq(members.tripId, tripId), eq(members.userId, userId)))
@@ -268,7 +271,7 @@ export class MemberTravelService implements IMemberTravelService {
         }
 
         // Verify target member belongs to this trip
-        const [targetMember] = await this.db
+        const [targetMember] = await executor
           .select({ id: members.id })
           .from(members)
           .where(and(eq(members.id, data.memberId), eq(members.tripId, tripId)))
@@ -282,7 +285,7 @@ export class MemberTravelService implements IMemberTravelService {
       resolvedMemberId = data.memberId;
     } else {
       // Self: existing logic to resolve memberId from userId
-      const [member] = await this.db
+      const [member] = await executor
         .select({ id: members.id })
         .from(members)
         .where(and(eq(members.tripId, tripId), eq(members.userId, userId)))
@@ -301,7 +304,7 @@ export class MemberTravelService implements IMemberTravelService {
     // draws a member twice on the board. The race this read cannot close
     // on its own (two POSTs on a free pair both missing it) is settled by
     // the partial unique index on the insert below.
-    const [existing] = await this.db
+    const [existing] = await executor
       .select({ id: memberTravel.id })
       .from(memberTravel)
       .where(
@@ -347,7 +350,7 @@ export class MemberTravelService implements IMemberTravelService {
     // client's save from filing a second row and drawing the member
     // twice on the board.
     if (existing) {
-      const [updated] = await this.db
+      const [updated] = await executor
         .update(memberTravel)
         .set({ ...values, updatedAt: new Date() })
         .where(eq(memberTravel.id, existing.id))
@@ -381,7 +384,7 @@ export class MemberTravelService implements IMemberTravelService {
     // insert it.
     let travel: MemberTravel | undefined;
     try {
-      [travel] = await this.db
+      [travel] = await executor
         .insert(memberTravel)
         .values({
           tripId,
@@ -398,7 +401,7 @@ export class MemberTravelService implements IMemberTravelService {
       // sees it. `deletedAt IS NULL` keeps the write on the live row: if
       // the winner has already soft-deleted it, there is no live pair
       // left to fold into and the original error is the honest answer.
-      const [raced] = await this.db
+      const [raced] = await executor
         .update(memberTravel)
         .set({ ...values, updatedAt: new Date() })
         .where(
@@ -539,9 +542,10 @@ export class MemberTravelService implements IMemberTravelService {
     memberTravelId: string,
     data: UpdateMemberTravelInput,
     expectedUpdatedAt?: Date,
+    executor: AppDatabaseExecutor = this.db,
   ): Promise<MemberTravel> {
     // Load member travel to get tripId and memberId for lock check and permission check
-    const [travelRecord] = await this.db
+    const [travelRecord] = await executor
       .select({
         id: memberTravel.id,
         tripId: memberTravel.tripId,
@@ -600,7 +604,7 @@ export class MemberTravelService implements IMemberTravelService {
     }
 
     // Perform update
-    const result = await this.db
+    const result = await executor
       .update(memberTravel)
       .set(updateData)
       .where(expectedUpdatedAt

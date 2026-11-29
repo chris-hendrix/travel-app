@@ -38,6 +38,8 @@ import type { PlaceCacheService } from "@/services/place-cache.service.js";
 
 export type FullSchema = typeof schema & typeof relations;
 export type AppDatabase = NodePgDatabase<FullSchema>;
+export type AppTransaction = Parameters<Parameters<AppDatabase["transaction"]>[0]>[0];
+export type AppDatabaseExecutor = Pick<AppDatabase, "select" | "insert" | "update" | "delete" | "execute">;
 
 export interface HealthCheckResponse {
   status: "ok" | "error";
