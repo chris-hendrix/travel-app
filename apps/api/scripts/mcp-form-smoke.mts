@@ -74,107 +74,110 @@ async function authorizeAccount(
   const callbackResult = new Promise<string>((resolveCallback, rejectCallback) => {
     finishCallback = (error, code) => error ? rejectCallback(error) : resolveCallback(code!);
   });
-  callbackServer.listen(0, "127.0.0.1");
-  await once(callbackServer, "listening");
-  const address = callbackServer.address();
-  if (!address || typeof address === "string") throw new Error("Could not open the local OAuth callback.");
-  const redirectUri = `http://127.0.0.1:${address.port}/callback`;
-  const redirect = new URL(redirectUri);
-  const client = await fetchJson<{ client_id: string }>(metadata.registration_endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      client_name: "Journiful local form smoke",
-      token_endpoint_auth_method: "none",
-      grant_types: ["authorization_code", "refresh_token"],
-      redirect_uris: [redirectUri],
-    }),
-  });
-  const verifier = randomBytes(32).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
-  const resource = `${apiBase}/mcp`;
-  const authorizeUrl = new URL(metadata.authorization_endpoint);
-  authorizeUrl.search = new URLSearchParams({
-    client_id: client.client_id,
-    redirect_uri: redirectUri,
-    response_type: "code",
-    code_challenge: challenge,
-    code_challenge_method: "S256",
-    resource,
-    state: expectedState,
-    scope: "journiful:read journiful:write",
-  }).toString();
-
-  const onNavigation = (frame: import("playwright").Frame) => {
-    if (frame !== page.mainFrame()) return;
-    try {
-      const callback = new URL(frame.url());
-      if (callback.origin !== redirect.origin || callback.pathname !== redirect.pathname) return;
-      if (callback.searchParams.get("state") !== expectedState) {
-        finishCallback(new Error("OAuth browser redirect state did not match."));
-      } else if (callback.searchParams.get("error")) {
-        finishCallback(new Error(`OAuth authorization failed: ${callback.searchParams.get("error")}`));
-      } else {
-        const code = callback.searchParams.get("code");
-        if (code) finishCallback(null, code);
-        else finishCallback(new Error("OAuth browser redirect did not include an authorization code."));
-      }
-    } catch {
-      // Intermediate browser URLs can be non-HTTP schemes.
-    }
-  };
-  let resumeInfo = "no OAuth resume response captured";
-  const onResponse = (response: import("playwright").Response) => {
-    const responseUrl = new URL(response.url());
-    if (!responseUrl.pathname.startsWith("/mcp/oauth/authorize/")) return;
-    void response.text().then((body) => {
-      resumeInfo = `HTTP ${response.status()} ${response.url()} CSP=${response.headers()["content-security-policy"] ?? "none"} ${body.replace(/\s+/g, " ").trim().slice(0, 1000)}`;
-    }).catch(() => {
-      resumeInfo = `HTTP ${response.status()} ${response.statusText()}`;
-    });
-  };
-
   try {
-    page.on("framenavigated", onNavigation);
-    page.on("response", onResponse);
-    await page.goto(authorizeUrl.toString());
-    const phone = phoneNumber();
-    onAccountCreated(phone);
-    await page.getByLabel("Phone number").fill(phone);
-    await page.getByRole("checkbox").check();
-    await page.getByRole("button", { name: "Send code" }).click();
-    await page.getByLabel("Verification code").waitFor();
-    await page.getByLabel("Verification code").fill(fixedCode);
-    await page.getByRole("button", { name: "Verify code" }).click();
-
-    const displayNameInput = page.locator('input[name="displayName"]');
-    if (await displayNameInput.count()) {
-      await displayNameInput.fill(displayName);
-      await page.getByRole("button", { name: "Continue" }).click();
-    }
-    await page.getByRole("button", { name: "Allow access" }).waitFor();
-    await page.getByRole("button", { name: "Allow access" }).click();
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    const code = await Promise.race([
-      callbackResult,
-      new Promise<never>((_resolve, reject) => { timeout = setTimeout(() => reject(new Error(`OAuth sign-in timed out at ${new URL(page.url()).origin}${new URL(page.url()).pathname}; ${resumeInfo}.`)), oauthTimeoutMs); }),
-    ]).finally(() => { if (timeout) clearTimeout(timeout); });
-    const issued = await fetchJson<OAuthToken>(metadata.token_endpoint, {
+    callbackServer.listen(0, "127.0.0.1");
+    await once(callbackServer, "listening");
+    const address = callbackServer.address();
+    if (!address || typeof address === "string") throw new Error("Could not open the local OAuth callback.");
+    const redirectUri = `http://127.0.0.1:${address.port}/callback`;
+    const redirect = new URL(redirectUri);
+    const client = await fetchJson<{ client_id: string }>(metadata.registration_endpoint, {
       method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        client_id: client.client_id,
-        code,
-        redirect_uri: redirectUri,
-        code_verifier: verifier,
-        resource,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Journiful local form smoke",
+        token_endpoint_auth_method: "none",
+        grant_types: ["authorization_code", "refresh_token"],
+        redirect_uris: [redirectUri],
       }),
     });
-    return { token: issued.access_token, phone };
+    const verifier = randomBytes(32).toString("base64url");
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const resource = `${apiBase}/mcp`;
+    const authorizeUrl = new URL(metadata.authorization_endpoint);
+    authorizeUrl.search = new URLSearchParams({
+      client_id: client.client_id,
+      redirect_uri: redirectUri,
+      response_type: "code",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      resource,
+      state: expectedState,
+      scope: "journiful:read journiful:write",
+    }).toString();
+
+    const onNavigation = (frame: import("playwright").Frame) => {
+      if (frame !== page.mainFrame()) return;
+      try {
+        const callback = new URL(frame.url());
+        if (callback.origin !== redirect.origin || callback.pathname !== redirect.pathname) return;
+        if (callback.searchParams.get("state") !== expectedState) {
+          finishCallback(new Error("OAuth browser redirect state did not match."));
+        } else if (callback.searchParams.get("error")) {
+          finishCallback(new Error(`OAuth authorization failed: ${callback.searchParams.get("error")}`));
+        } else {
+          const code = callback.searchParams.get("code");
+          if (code) finishCallback(null, code);
+          else finishCallback(new Error("OAuth browser redirect did not include an authorization code."));
+        }
+      } catch {
+        // Intermediate browser URLs can be non-HTTP schemes.
+      }
+    };
+    let resumeInfo = "no OAuth resume response captured";
+    const onResponse = (response: import("playwright").Response) => {
+      const responseUrl = new URL(response.url());
+      if (!responseUrl.pathname.startsWith("/mcp/oauth/authorize/")) return;
+      void response.text().then((body) => {
+        resumeInfo = `HTTP ${response.status()} ${response.url()} CSP=${response.headers()["content-security-policy"] ?? "none"} ${body.replace(/\s+/g, " ").trim().slice(0, 1000)}`;
+      }).catch(() => {
+        resumeInfo = `HTTP ${response.status()} ${response.statusText()}`;
+      });
+    };
+
+    try {
+      page.on("framenavigated", onNavigation);
+      page.on("response", onResponse);
+      await page.goto(authorizeUrl.toString());
+      const phone = phoneNumber();
+      onAccountCreated(phone);
+      await page.getByLabel("Phone number").fill(phone);
+      await page.getByRole("checkbox").check();
+      await page.getByRole("button", { name: "Send code" }).click();
+      await page.getByLabel("Verification code").waitFor();
+      await page.getByLabel("Verification code").fill(fixedCode);
+      await page.getByRole("button", { name: "Verify code" }).click();
+
+      const displayNameInput = page.locator('input[name="displayName"]');
+      if (await displayNameInput.count()) {
+        await displayNameInput.fill(displayName);
+        await page.getByRole("button", { name: "Continue" }).click();
+      }
+      await page.getByRole("button", { name: "Allow access" }).waitFor();
+      await page.getByRole("button", { name: "Allow access" }).click();
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const code = await Promise.race([
+        callbackResult,
+        new Promise<never>((_resolve, reject) => { timeout = setTimeout(() => reject(new Error(`OAuth sign-in timed out at ${new URL(page.url()).origin}${new URL(page.url()).pathname}; ${resumeInfo}.`)), oauthTimeoutMs); }),
+      ]).finally(() => { if (timeout) clearTimeout(timeout); });
+      const issued = await fetchJson<OAuthToken>(metadata.token_endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          client_id: client.client_id,
+          code,
+          redirect_uri: redirectUri,
+          code_verifier: verifier,
+          resource,
+        }),
+      });
+      return { token: issued.access_token, phone };
+    } finally {
+      page.off("framenavigated", onNavigation);
+      page.off("response", onResponse);
+    }
   } finally {
-    page.off("framenavigated", onNavigation);
-    page.off("response", onResponse);
     callbackServer.close();
   }
 }

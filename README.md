@@ -103,7 +103,7 @@ make test-exec CMD="cd apps/api && MCP_ENABLED=true MCP_PUBLIC_ORIGIN=http://127
 In a second terminal, start Expo web against that API:
 
 ```sh
-make test-exec CMD="EXPO_PUBLIC_API_URL=http://127.0.0.1:18000/api pnpm --filter @journiful/mobile exec expo start --web --host 127.0.0.1 --port 18081"
+make test-exec CMD="EXPO_PUBLIC_API_URL=http://127.0.0.1:18000/api pnpm --filter @journiful/mobile exec expo start --web --localhost --port 18081"
 ```
 
 In a third terminal, run the smoke driver:

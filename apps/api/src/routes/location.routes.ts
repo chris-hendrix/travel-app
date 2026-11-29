@@ -4,13 +4,14 @@ import { authenticate } from "@/middleware/auth.middleware.js";
 import { checkBanned } from "@/middleware/account-state.middleware.js";
 import { PhotoNotCachedError } from "@/services/photo-cache.service.js";
 import {
-  autocompletePlaces,
-  fetchPlaceDetails,
+  lookupPlacesAutocomplete,
+  lookupPlaceDetails,
   fetchPlacePhotoMedia,
   BOX_PIXELS,
   PlacesError,
 } from "@/services/places.service.js";
 import { placeBoxSchema } from "@journiful/shared/schemas";
+import { LookupRateLimitError } from "@/services/lookup-budget.service.js";
 import { defaultRateLimitConfig, photoProxyRateLimitConfig } from "@/middleware/rate-limit.middleware.js";
 
 const autocompleteQuerySchema = z.object({
@@ -97,16 +98,19 @@ export async function locationRoutes(fastify: FastifyInstance) {
       }
 
       try {
-        const suggestions = await autocompletePlaces({
+        const suggestions = await lookupPlacesAutocomplete({
           input: q,
           sessionToken,
           lat,
           lon,
           country,
           apiKey: key,
+          db: request.server.db,
+          userId: request.user!.sub,
         });
         return suggestions;
       } catch (err) {
+        if (err instanceof LookupRateLimitError) throw err;
         if (err instanceof PlacesError) {
           return reply.status(503).send({
             success: false,
@@ -146,7 +150,7 @@ export async function locationRoutes(fastify: FastifyInstance) {
       }
 
       try {
-        const details = await fetchPlaceDetails({ placeId, sessionToken, apiKey: key });
+        const details = await lookupPlaceDetails({ placeId, sessionToken, apiKey: key, db: request.server.db, userId: request.user!.sub });
         return {
           placeId: details.placeId,
           displayPlace: details.address ?? "",
@@ -155,6 +159,7 @@ export async function locationRoutes(fastify: FastifyInstance) {
           lon: details.lon ?? null,
         };
       } catch (err) {
+        if (err instanceof LookupRateLimitError) throw err;
         if (err instanceof PlacesError) {
           return reply.status(503).send({
             success: false,

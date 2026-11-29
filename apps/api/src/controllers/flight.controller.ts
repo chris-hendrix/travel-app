@@ -12,6 +12,7 @@ export const flightController = {
       const result = await request.server.flightService.lookupFlight(
         flightNumber,
         date,
+        request.user!.sub,
       );
       return reply.send({ success: true, ...result });
     } catch (error) {

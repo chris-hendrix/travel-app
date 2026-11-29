@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { env } from "@/config/env.js";
 import { rateLimitEntries } from "@/db/schema/index.js";
@@ -21,6 +21,7 @@ beforeAll(async () => {
   env.MCP_ENABLED = true;
   env.MCP_PUBLIC_ORIGIN = MCP_TEST_ORIGIN;
   env.FRONTEND_URL = "http://localhost:8081";
+  env.AERODATABOX_API_KEY = "test-flight-key";
   app = await buildTestApp();
   account = await createMcpTestAccount(app);
   readOnlyAccount = await createMcpTestAccount(app, "journiful:read");
@@ -41,33 +42,37 @@ function mockAutocomplete(suggestions: unknown[]) {
 
 describe("MCP provider lookups", () => {
   it("looks up a flight without writing travel and distinguishes found, missing, and unavailable results", async () => {
-    const lookup = vi.spyOn(app.flightService, "lookupFlight");
+    const flightNumber = `${randomUUID().replaceAll("-", "").slice(0, 3)}${randomInt(1000, 10_000)}`.toUpperCase();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify([{
+        departure: { airport: { iata: "JFK", name: "John F. Kennedy International Airport" }, scheduledTime: { local: "2032-06-01 08:00-04:00" } },
+        arrival: { airport: { iata: "LIS", name: "Lisbon Airport" }, scheduledTime: { local: "2032-06-01 20:00+01:00" } },
+      }]), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 429 }));
+    vi.stubGlobal("fetch", fetchMock);
     const foundFlight = {
       departureAirport: { iata: "JFK", name: "John F. Kennedy International Airport" },
       departureTime: "2032-06-01T08:00-04:00",
       arrivalAirport: { iata: "LIS", name: "Lisbon Airport" },
       arrivalTime: "2032-06-01T20:00+01:00",
     };
-    lookup
-      .mockResolvedValueOnce({ available: true, flight: foundFlight })
-      .mockResolvedValueOnce({ available: true, flight: null })
-      .mockResolvedValueOnce({ available: false });
 
     const found = await callMcpTool(app, readOnlyAccount.token, "lookup_flight", {
-      flightNumber: "ua123", date: "2032-06-01",
+      flightNumber: flightNumber.toLowerCase(), date: "2032-06-01",
     });
     expect(found.json<ToolResponse>().result.structuredContent).toEqual({ available: true, flight: foundFlight });
-    expect(found.json<ToolResponse>().result.content[0]?.text).toContain("Found UA123");
-    expect(lookup).toHaveBeenLastCalledWith("ua123", "2032-06-01");
+    expect(found.json<ToolResponse>().result.content[0]?.text).toContain(`Found ${flightNumber.toUpperCase()}`);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(`/${flightNumber}/2032-06-01`);
 
     const missing = await callMcpTool(app, readOnlyAccount.token, "lookup_flight", {
-      flightNumber: "UA123", date: "2032-06-02",
+      flightNumber, date: "2032-06-02",
     });
     expect(missing.json<ToolResponse>().result.structuredContent).toEqual({ available: true, flight: null });
     expect(missing.json<ToolResponse>().result.content[0]?.text).toContain("No matching flight");
 
     const unavailable = await callMcpTool(app, readOnlyAccount.token, "lookup_flight", {
-      flightNumber: "UA123", date: "2032-06-03",
+      flightNumber, date: "2032-06-03",
     });
     expect(unavailable.json<ToolResponse>().result.structuredContent).toEqual({ available: false });
     expect(unavailable.json<ToolResponse>().result.content[0]?.text).toContain("unavailable");
@@ -76,24 +81,41 @@ describe("MCP provider lookups", () => {
       flightNumber: "invalid!", date: "2032-06-04",
     });
     expect(invalid.json<ToolResponse>().result.isError).toBe(true);
-    expect(lookup).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it("limits flight provider calls per account before invoking the flight service", async () => {
-    const key = `mcp:lookup:flight:${account.user.id}`;
+  it("shares the flight provider budget between REST and MCP", async () => {
+    const key = `lookup:flight:${account.user.id}`;
+    const flightNumber = `${randomUUID().replaceAll("-", "").slice(0, 3)}${randomInt(1000, 10_000)}`.toUpperCase();
+    const restToken = app.jwt.sign({ sub: account.user.id });
     await app.db.insert(rateLimitEntries).values({
-      key, count: 30, expiresAt: new Date(Date.now() + 60_000),
+      key, count: 29, expiresAt: new Date(Date.now() + 60_000),
     }).onConflictDoUpdate({
       target: rateLimitEntries.key,
-      set: { count: 30, expiresAt: new Date(Date.now() + 60_000) },
+      set: { count: 29, expiresAt: new Date(Date.now() + 60_000) },
     });
-    const lookup = vi.spyOn(app.flightService, "lookupFlight");
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify([]), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
     try {
+      const rest = await app.inject({
+        method: "POST", url: "/api/flights/lookup",
+        headers: { authorization: `Bearer ${restToken}` },
+        payload: { flightNumber, date: "2032-07-01" },
+      });
+      expect(rest.statusCode).toBe(200);
       const limited = await callMcpTool(app, account.token, "lookup_flight", {
-        flightNumber: "UA123", date: "2032-06-01",
+        flightNumber, date: "2032-07-02",
       });
       expect(limited.json<ToolResponse>().result.structuredContent.error.code).toBe("LOOKUP_RATE_LIMITED");
-      expect(lookup).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const restLimited = await app.inject({
+        method: "POST", url: "/api/flights/lookup",
+        headers: { authorization: `Bearer ${restToken}` },
+        payload: { flightNumber, date: "2032-07-03" },
+      });
+      expect(restLimited.statusCode).toBe(429);
+      expect(restLimited.json().error.code).toBe("LOOKUP_RATE_LIMITED");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
       await app.db.delete(rateLimitEntries).where(eq(rateLimitEntries.key, key));
     }
@@ -167,17 +189,33 @@ describe("MCP provider lookups", () => {
   });
 
   it("enforces a shared Places lookup budget before spending the provider key", async () => {
-    const key = `mcp:lookup:places:${account.user.id}`;
-    await app.db.insert(rateLimitEntries).values({ key, count: 100, expiresAt: new Date(Date.now() + 60_000) })
-      .onConflictDoUpdate({ target: rateLimitEntries.key, set: { count: 100, expiresAt: new Date(Date.now() + 60_000) } });
-    const fetchMock = mockAutocomplete([]);
-    const limitedSearch = await callMcpTool(app, account.token, "search_places", { q: "Lisbon" });
-    const limitedDetails = await callMcpTool(app, account.token, "get_place_details", {
-      placeId: "selected-id", sessionToken: randomUUID(), shortName: "Selected",
-    });
-    expect(limitedSearch.json<ToolResponse>().result.structuredContent.error.code).toBe("LOOKUP_RATE_LIMITED");
-    expect(limitedDetails.json<ToolResponse>().result.structuredContent.error.code).toBe("LOOKUP_RATE_LIMITED");
-    expect(fetchMock).not.toHaveBeenCalled();
-    await app.db.delete(rateLimitEntries).where(eq(rateLimitEntries.key, key));
+    const key = `lookup:places:${account.user.id}`;
+    const restToken = app.jwt.sign({ sub: account.user.id });
+    await app.db.insert(rateLimitEntries).values({ key, count: 99, expiresAt: new Date(Date.now() + 60_000) })
+      .onConflictDoUpdate({ target: rateLimitEntries.key, set: { count: 99, expiresAt: new Date(Date.now() + 60_000) } });
+    const fetchMock = vi.fn().mockImplementation((input: string | URL) => String(input).includes("places:autocomplete")
+      ? new Response(JSON.stringify({ suggestions: [] }), { status: 200 })
+      : new Response(JSON.stringify({ id: "selected-id", formattedAddress: "Lisbon", location: { latitude: 38.7, longitude: -9.1 } }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const search = await callMcpTool(app, account.token, "search_places", { q: "Lisbon" });
+      expect(search.json<ToolResponse>().result.structuredContent.places).toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      const sessionToken = randomUUID();
+      const restLimited = await app.inject({
+        method: "GET", url: `/api/locations/details?placeId=selected-id&sessionToken=${sessionToken}`,
+        headers: { authorization: `Bearer ${restToken}` },
+      });
+      expect(restLimited.statusCode).toBe(429);
+      expect(restLimited.json().error.code).toBe("LOOKUP_RATE_LIMITED");
+      const mcpLimited = await callMcpTool(app, account.token, "get_place_details", {
+        placeId: "selected-id", sessionToken, shortName: "Selected",
+      });
+      expect(mcpLimited.json<ToolResponse>().result.structuredContent.error.code).toBe("LOOKUP_RATE_LIMITED");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.db.delete(rateLimitEntries).where(eq(rateLimitEntries.key, key));
+    }
   });
 });

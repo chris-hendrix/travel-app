@@ -3,6 +3,7 @@ import { FlightService } from "@/services/flight.service.js";
 import { db } from "@/config/database.js";
 import { flightCache } from "@/db/schema/index.js";
 import { eq, and } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
 
 const TEST_API_KEY = "test-api-key";
 const TEST_FLIGHT = "UA123";
@@ -28,6 +29,7 @@ function mockAeroDataBoxResponse(overrides: Record<string, unknown> = {}) {
 
 describe("FlightService", () => {
   let service: FlightService;
+  let testUserId: string;
 
   const cleanup = async () => {
     await db
@@ -41,6 +43,7 @@ describe("FlightService", () => {
   };
 
   beforeEach(async () => {
+    testUserId = randomUUID();
     service = new FlightService(db, TEST_API_KEY);
     await cleanup();
   });
@@ -52,12 +55,12 @@ describe("FlightService", () => {
 
   it("returns { available: false } when API key is null", async () => {
     const noKeyService = new FlightService(db, null);
-    const result = await noKeyService.lookupFlight(TEST_FLIGHT, TEST_DATE);
+    const result = await noKeyService.lookupFlight(TEST_FLIGHT, TEST_DATE, testUserId);
     expect(result).toEqual({ available: false });
   });
 
   it("throws error for invalid flight number format", async () => {
-    await expect(service.lookupFlight("INVALID!", TEST_DATE)).rejects.toThrow(
+    await expect(service.lookupFlight("INVALID!", TEST_DATE, testUserId)).rejects.toThrow(
       "Invalid flight number format",
     );
   });
@@ -74,7 +77,7 @@ describe("FlightService", () => {
     const mockFetch = vi.fn();
     vi.stubGlobal("fetch", mockFetch);
 
-    const result = await service.lookupFlight("ua123", TEST_DATE);
+    const result = await service.lookupFlight("ua123", TEST_DATE, testUserId);
 
     expect(mockFetch).not.toHaveBeenCalled();
     expect(result).toEqual({
@@ -99,7 +102,7 @@ describe("FlightService", () => {
     const mockFetch = vi.fn();
     vi.stubGlobal("fetch", mockFetch);
 
-    const result = await service.lookupFlight(TEST_FLIGHT, TEST_DATE);
+    const result = await service.lookupFlight(TEST_FLIGHT, TEST_DATE, testUserId);
 
     expect(mockFetch).not.toHaveBeenCalled();
     expect(result).toEqual({ available: true, flight: null });
@@ -114,7 +117,7 @@ describe("FlightService", () => {
     });
     vi.stubGlobal("fetch", mockFetch);
 
-    const result = await service.lookupFlight(TEST_FLIGHT, TEST_DATE);
+    const result = await service.lookupFlight(TEST_FLIGHT, TEST_DATE, testUserId);
 
     expect(mockFetch).toHaveBeenCalledOnce();
     expect(result).toEqual({
@@ -136,7 +139,7 @@ describe("FlightService", () => {
     });
     vi.stubGlobal("fetch", mockFetch);
 
-    const result = await service.lookupFlight(TEST_FLIGHT, TEST_DATE);
+    const result = await service.lookupFlight(TEST_FLIGHT, TEST_DATE, testUserId);
 
     expect(result).toEqual({ available: true, flight: null });
 
@@ -162,7 +165,7 @@ describe("FlightService", () => {
     });
     vi.stubGlobal("fetch", mockFetch);
 
-    await expect(service.lookupFlight(TEST_FLIGHT, TEST_DATE)).rejects.toThrow(
+    await expect(service.lookupFlight(TEST_FLIGHT, TEST_DATE, testUserId)).rejects.toThrow(
       "Unauthorized",
     );
   });
@@ -188,7 +191,7 @@ describe("FlightService", () => {
     });
     vi.stubGlobal("fetch", mockFetch);
 
-    const result = await service.lookupFlight(TEST_FLIGHT, TEST_DATE);
+    const result = await service.lookupFlight(TEST_FLIGHT, TEST_DATE, testUserId);
 
     expect(result).toEqual({ available: true, flight: null });
   });
@@ -225,7 +228,7 @@ describe("FlightService", () => {
     });
     vi.stubGlobal("fetch", mockFetch);
 
-    const result = await service.lookupFlight(TEST_FLIGHT, TEST_DATE);
+    const result = await service.lookupFlight(TEST_FLIGHT, TEST_DATE, testUserId);
 
     expect(result).toEqual({
       available: true,
@@ -243,7 +246,7 @@ describe("FlightService", () => {
     const mockFetch = vi.fn().mockRejectedValue(abortError);
     vi.stubGlobal("fetch", mockFetch);
 
-    await expect(service.lookupFlight(TEST_FLIGHT, TEST_DATE)).rejects.toThrow(
+    await expect(service.lookupFlight(TEST_FLIGHT, TEST_DATE, testUserId)).rejects.toThrow(
       "Flight lookup timed out",
     );
   });

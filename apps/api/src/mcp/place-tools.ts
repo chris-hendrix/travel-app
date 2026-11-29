@@ -1,10 +1,10 @@
 import { createSavedPlaceSchema, updateSavedPlaceSchema } from "@journiful/shared/schemas";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
-import { autocompletePlaces, fetchPlaceDetails, PlacesError } from "@/services/places.service.js";
+import { lookupPlacesAutocomplete, lookupPlaceDetails, PlacesError } from "@/services/places.service.js";
 import { eventTypeForPlace } from "@journiful/shared/utils";
-import { consumeMcpLookupBudget } from "./lookup-budget.js";
 import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
+import { LookupRateLimitError } from "@/services/lookup-budget.service.js";
 
 const id = z.string().uuid();
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
@@ -37,22 +37,26 @@ export function registerPlaceTools(registry: McpToolRegistry): void {
   }, async ({ q, lat, lon, country, sessionToken }, { app, userId }) => {
     const apiKey = app.config.GOOGLE_MAPS_API_KEY;
     if (!apiKey) throw new McpToolError("PLACE_PROVIDER_UNAVAILABLE", "Google Places is not configured for this server.");
-    await consumeMcpLookupBudget(app, userId, "places", 100);
     const token = sessionToken ?? randomUUID();
     try {
-      const places = await autocompletePlaces({
+      const places = await lookupPlacesAutocomplete({
         input: q,
         sessionToken: token,
         lat,
         lon,
         country,
         apiKey,
+        db: app.db,
+        userId,
       });
       return {
         summary: places.length ? `Found ${places.length} place candidate(s).` : "No matching places found.",
         data: { places, sessionToken: token },
       };
     } catch (error) {
+      if (error instanceof LookupRateLimitError) {
+        throw new McpToolError(error.code, error.message);
+      }
       if (error instanceof PlacesError) {
         throw new McpToolError("PLACE_PROVIDER_UNAVAILABLE", "Google Places could not complete the search. You can continue with a typed location.");
       }
@@ -69,9 +73,8 @@ export function registerPlaceTools(registry: McpToolRegistry): void {
   }, async ({ placeId, sessionToken, shortName, types = [] }, { app, userId }) => {
     const apiKey = app.config.GOOGLE_MAPS_API_KEY;
     if (!apiKey) throw new McpToolError("PLACE_PROVIDER_UNAVAILABLE", "Google Places is not configured for this server.");
-    await consumeMcpLookupBudget(app, userId, "places", 100);
     try {
-      const details = await fetchPlaceDetails({ placeId, sessionToken, apiKey });
+      const details = await lookupPlaceDetails({ placeId, sessionToken, apiKey, db: app.db, userId });
       return {
         summary: `Selected ${shortName}${details.address ? `, ${details.address}` : ""}.`,
         data: {
@@ -90,6 +93,9 @@ export function registerPlaceTools(registry: McpToolRegistry): void {
         },
       };
     } catch (error) {
+      if (error instanceof LookupRateLimitError) {
+        throw new McpToolError(error.code, error.message);
+      }
       if (error instanceof PlacesError) {
         throw new McpToolError("PLACE_PROVIDER_UNAVAILABLE", "Google Places could not resolve this candidate. Choose another candidate or continue with a typed location.");
       }

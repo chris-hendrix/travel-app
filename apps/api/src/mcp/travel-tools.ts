@@ -4,7 +4,7 @@ import { createMemberTravelSchema, flightLookupRequestSchema, updateMemberTravel
 import { z } from "zod";
 import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
 import { MemberTravelConflictError } from "@/errors.js";
-import { consumeMcpLookupBudget } from "./lookup-budget.js";
+import { LookupRateLimitError } from "@/services/lookup-budget.service.js";
 
 const id = z.string().uuid();
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
@@ -12,8 +12,13 @@ const write = { ...read, readOnlyHint: false, idempotentHint: false } as const;
 
 export function registerTravelTools(registry: McpToolRegistry): void {
   registry.register("lookup_flight", { title: "Look up a flight", description: "Look up a flight by number and date to prefill travel details. This calls the external flight provider and does not save a travel leg.", inputSchema: flightLookupRequestSchema, annotations: { ...read, openWorldHint: true }, scope: "journiful:read" }, async ({ flightNumber, date }, { app, userId }) => {
-    await consumeMcpLookupBudget(app, userId, "flight", 30);
-    const result = await app.flightService.lookupFlight(flightNumber, date);
+    let result;
+    try {
+      result = await app.flightService.lookupFlight(flightNumber, date, userId);
+    } catch (error) {
+      if (error instanceof LookupRateLimitError) throw new McpToolError(error.code, error.message);
+      throw error;
+    }
     if (!result.available) {
       return { summary: "Flight lookup is currently unavailable.", data: result };
     }

@@ -1,4 +1,6 @@
 import type { CachedPhoto } from "@journiful/shared/types";
+import type { AppDatabase } from "@/types/index.js";
+import { consumeLookupBudget } from "@/services/lookup-budget.service.js";
 
 export const GOOGLE_PLACES_BASE = "https://places.googleapis.com/v1";
 
@@ -249,6 +251,23 @@ export async function fetchPlaceDetails(opts: {
   } finally {
     t.done();
   }
+}
+
+/** Account-scoped lookup entry points used by REST and MCP. */
+export async function lookupPlacesAutocomplete(
+  opts: Parameters<typeof autocompletePlaces>[0] & { db: AppDatabase; userId: string },
+): Promise<AutocompleteSuggestion[]> {
+  const { db, userId, ...providerOptions } = opts;
+  await consumeLookupBudget(db, userId, "places");
+  return autocompletePlaces(providerOptions);
+}
+
+export async function lookupPlaceDetails(
+  opts: Parameters<typeof fetchPlaceDetails>[0] & { db: AppDatabase; userId: string },
+): Promise<PlaceDetailsResult> {
+  const { db, userId, ...providerOptions } = opts;
+  await consumeLookupBudget(db, userId, "places");
+  return fetchPlaceDetails(providerOptions);
 }
 
 export async function fetchPlacePhotoMedia(opts: {

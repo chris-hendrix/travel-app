@@ -14,16 +14,18 @@ let app: FastifyInstance;
 let organizer: Account;
 
 beforeAll(async () => {
+  vi.stubEnv("GEOCODING_STUB", "false");
   env.MCP_ENABLED = true;
   env.MCP_PUBLIC_ORIGIN = MCP_TEST_ORIGIN;
   env.FRONTEND_URL = "http://localhost:8081";
+  env.GOOGLE_MAPS_API_KEY = "test-google-key";
   app = await buildTestApp();
   organizer = await createMcpTestAccount(app);
-  app.config.GOOGLE_MAPS_API_KEY = "test-google-key";
 });
 
 afterAll(async () => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   await app?.close();
   Object.assign(env, originalEnv);
@@ -40,6 +42,9 @@ describe("MCP place form parity", () => {
           types: ["restaurant"],
         } }] }), { status: 200 });
       }
+      if (String(input).includes("maps.googleapis.com/maps/api/timezone/json")) {
+        return new Response(JSON.stringify({ timeZoneId: "Europe/Lisbon", status: "OK" }), { status: 200 });
+      }
       return new Response(JSON.stringify({
         id: "mcp-form-place-1",
         formattedAddress: "Rua Augusta 100, Lisbon, Portugal",
@@ -51,7 +56,6 @@ describe("MCP place form parity", () => {
       }), { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
-    vi.spyOn(app.geocodingService, "getTimezoneByCoords").mockResolvedValue("Europe/Lisbon");
 
     const search = await callMcpTool(app, organizer.token, "search_places", {
       q: "Cafe Lisboa", country: "PT",
@@ -72,11 +76,10 @@ describe("MCP place form parity", () => {
       placeProvider: "google", placeId: "mcp-form-place-1", name: "Cafe Lisboa",
       address: "Rua Augusta 100, Lisbon, Portugal", lat: 38.711, lon: -9.137,
     });
-
     const tripResponse = await callMcpTool(app, organizer.token, "create_trip", {
       name: "Lisbon food weekend",
       destination: "Lisbon, Portugal",
-      timezone: "Europe/Lisbon",
+      timezone: "UTC",
       placeProvider: place.placeProvider,
       placeId: place.placeId,
       placeName: place.name,
@@ -84,8 +87,10 @@ describe("MCP place form parity", () => {
       destinationLat: place.lat,
       destinationLon: place.lon,
     });
-    const trip = tripResponse.json<ToolResponse>().result.structuredContent.trip;
     expect(tripResponse.json<ToolResponse>().result.isError).toBeUndefined();
+    const timezoneRequest = fetchMock.mock.calls.find(([input]) => String(input).includes("maps.googleapis.com/maps/api/timezone/json"));
+    expect(String(timezoneRequest?.[0])).toContain("location=38.711%2C-9.137");
+    const trip = tripResponse.json<ToolResponse>().result.structuredContent.trip;
     expect(trip).toMatchObject({
       destination: "Lisbon, Portugal", placeProvider: "google", placeId: place.placeId,
       placeName: "Cafe Lisboa", placeAddress: place.address,
