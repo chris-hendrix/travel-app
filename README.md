@@ -70,6 +70,18 @@ An email or contacts connector remains in the client: send only selected,
 structured reservation fields or recipients to Journiful, never messages,
 attachments, or whole address books.
 
+For a provider-backed location, call `search_places`, choose a candidate, then
+call `get_place_details` with that candidate's ID, short name, types, and the
+search session token. Use the returned `place` fields in the matching form.
+Typed locations remain supported without a Google place ID or coordinates.
+
+| Form | Selected-place fields |
+| --- | --- |
+| Trip | `destination`, `placeProvider`, `placeId`, `placeName`, `placeAddress`, `destinationLat`, `destinationLon` |
+| Event | `location`, `placeProvider`, `placeId`, `placeName`, `placeAddress`, `locationLat`, `locationLon`; use `categoryHint` when no event type was chosen |
+| Stay | `address`, `placeProvider`, `placeId`, `placeName`, `placeAddress`, `addressLat`, `addressLon` |
+| Saved place | `name`, `address`, `placeProvider`, `placeId`, `placeType` |
+
 Production is a separate, opt-in pilot. Keep `MCP_ENABLED=false` until the
 private pilot is explicitly approved. Configure the API's `MCP_PUBLIC_ORIGIN`
 as `https://api.journiful.app`, enroll each phone using the operator command,
