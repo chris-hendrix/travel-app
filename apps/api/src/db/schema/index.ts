@@ -119,6 +119,28 @@ export const mcpOAuthBrowserStates = pgTable(
   ],
 );
 
+export const mcpWriteProposals = pgTable(
+  "mcp_write_proposals",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    actorId: uuid("actor_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    tripId: uuid("trip_id").notNull(),
+    kind: varchar("kind", { length: 32 }).notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    status: varchar("status", { length: 16 }).notNull().default("pending"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    outcome: jsonb("outcome").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("mcp_write_proposals_actor_idx").on(table.actorId, table.createdAt),
+    index("mcp_write_proposals_expiry_idx").on(table.expiresAt),
+    check("mcp_write_proposals_kind_check", sql`${table.kind} IN ('cancel_trip', 'import_event', 'import_stay', 'import_travel', 'invite')`),
+    check("mcp_write_proposals_status_check", sql`${table.status} IN ('pending', 'approved', 'declined', 'applying', 'completed', 'expired')`),
+  ],
+);
+
 // RSVP status enum
 export const rsvpStatusEnum = pgEnum("rsvp_status", [
   "going",
