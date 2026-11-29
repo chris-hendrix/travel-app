@@ -390,6 +390,7 @@ export class TripService implements ITripService {
           themeFont: data.themeFont ?? null,
           createdBy: userId,
           allowMembersToAddEvents: data.allowMembersToAddEvents,
+          showAllMembers: data.showAllMembers,
         })
         .returning();
 

@@ -14,16 +14,7 @@ const createSchema = z.strictObject({ ...tripFields, coOrganizerPhones: z.never(
     }
   }
 });
-const updateShape = Object.fromEntries(
-  Object.entries(updateTripSchema.shape).map(([key, field]) => [key, field.optional()]),
-);
-// Zod 4 applies defaults inside optional fields when the key is absent. An
-// update must distinguish omitted values from explicit false values.
-const updateSchema = z.strictObject({
-  ...updateShape,
-  allowMembersToAddEvents: z.boolean().optional(),
-  showAllMembers: z.boolean().optional(),
-});
+const updateSchema = z.strictObject({ ...updateTripSchema.shape });
 const updateInputSchema = z.strictObject({ tripId: tripIdSchema, ...updateSchema.shape })
   .superRefine(({ tripId: _tripId, ...changes }, context) => {
     const parsed = updateTripSchema.safeParse(changes);

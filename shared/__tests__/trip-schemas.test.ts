@@ -474,6 +474,13 @@ describe("createTripSchema", () => {
 });
 
 describe("updateTripSchema", () => {
+  it("preserves omitted visibility settings while accepting an explicit false", () => {
+    expect(updateTripSchema.parse({ name: "Renamed trip" })).not.toHaveProperty("showAllMembers");
+    expect(updateTripSchema.parse({ name: "Renamed trip" })).not.toHaveProperty("allowMembersToAddEvents");
+    expect(updateTripSchema.parse({ showAllMembers: false })).toMatchObject({ showAllMembers: false });
+    expect(updateTripSchema.parse({ allowMembersToAddEvents: false })).toMatchObject({ allowMembersToAddEvents: false });
+  });
+
   it("should accept partial updates with any single field", () => {
     const partialUpdates = [
       { name: "Updated Trip Name" },

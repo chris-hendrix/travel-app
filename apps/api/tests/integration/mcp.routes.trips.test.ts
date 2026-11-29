@@ -117,11 +117,13 @@ describe("MCP trip tools", () => {
     const created = await callMcpTool(app, organizer.token, "create_trip", {
       ...exampleTrip,
       allowMembersToAddEvents: true,
+      showAllMembers: true,
     });
     const createdResult = created.json<ToolResponse<{ trip: { id: string; url: string } }>>().result;
     expect(createdResult.isError).toBeUndefined();
     const tripId = createdResult.structuredContent.trip.id;
     expect(createdResult.structuredContent.trip.url).toBe(`${frontend}/trips/detail?id=${tripId}`);
+    expect((await app.db.query.trips.findFirst({ where: eq(trips.id, tripId) }))?.showAllMembers).toBe(true);
 
     const updated = await callMcpTool(app, organizer.token, "update_trip", { tripId, name: "Updated Weekend" });
     expect(updated.json<ToolResponse>().result.structuredContent).toMatchObject({

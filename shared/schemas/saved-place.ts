@@ -39,7 +39,7 @@ const baseSavedPlaceSchema = z
         error: "Notes must not exceed 2000 characters",
       })
       .optional(),
-    placeType: placeTypeEnum.default("misc"),
+    placeType: placeTypeEnum,
     ...placePairFields,
   })
   // The saved_places table has no snapshot columns for the picked
@@ -56,7 +56,9 @@ const baseSavedPlaceSchema = z
  * - placeProvider + placeId: both-or-neither pair (no placeName/
  *   placeAddress snapshot fields — the stored name/address are it)
  */
-export const createSavedPlaceSchema = baseSavedPlaceSchema.refine(
+export const createSavedPlaceSchema = baseSavedPlaceSchema.extend({
+  placeType: placeTypeEnum.default("misc"),
+}).refine(
   isCompletePlacePair,
   {
     message: placePairIncompleteMessage,

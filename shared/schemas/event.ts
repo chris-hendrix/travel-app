@@ -39,7 +39,7 @@ const baseEventSchema = z.object({
   ...placePairFields,
   startTime: z.string().datetime(),
   endTime: z.string().datetime().optional(),
-  allDay: z.boolean().default(false),
+  allDay: z.boolean(),
   timezone: z.string().max(100).optional(),
   links: linksArraySchema.optional(),
 });
@@ -55,7 +55,9 @@ const baseEventSchema = z.object({
  * - allDay: boolean (defaults to false)
  * - links: array of `{ url, name? }` objects, max 10 items (optional)
  */
-export const createEventSchema = baseEventSchema
+export const createEventSchema = baseEventSchema.extend({
+  allDay: z.boolean().default(false),
+})
   .refine(
     (data) => {
       // Cross-field validation: endTime must be > startTime
