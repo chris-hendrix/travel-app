@@ -1,15 +1,43 @@
 import { members } from "@/db/schema/index.js";
 import { and, eq } from "drizzle-orm";
-import { createMemberTravelSchema, updateMemberTravelSchema } from "@journiful/shared/schemas";
+import { createMemberTravelSchema, flightLookupRequestSchema, updateMemberTravelSchema } from "@journiful/shared/schemas";
 import { z } from "zod";
 import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
 import { MemberTravelConflictError } from "@/errors.js";
+import { consumeMcpLookupBudget } from "./lookup-budget.js";
 
 const id = z.string().uuid();
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 const write = { ...read, readOnlyHint: false, idempotentHint: false } as const;
 
 export function registerTravelTools(registry: McpToolRegistry): void {
+  registry.register("lookup_flight", { title: "Look up a flight", description: "Look up a flight by number and date to prefill travel details. This calls the external flight provider and does not save a travel leg.", inputSchema: flightLookupRequestSchema, annotations: { ...read, openWorldHint: true }, scope: "journiful:read" }, async ({ flightNumber, date }, { app, userId }) => {
+    await consumeMcpLookupBudget(app, userId, "flight", 30);
+    const result = await app.flightService.lookupFlight(flightNumber, date);
+    if (!result.available) {
+      return { summary: "Flight lookup is currently unavailable.", data: result };
+    }
+    if (!result.flight) {
+      return { summary: `No matching flight was found for ${flightNumber.toUpperCase()} on ${date}.`, data: result };
+    }
+    return { summary: `Found ${flightNumber.toUpperCase()} on ${date}.`, data: result };
+  });
+
+  registry.register("list_trip_travelers", { title: "List trip travelers", description: "Find members and guests by name for an organizer to file travel for. Organizers only on active trips. Contact details are never included.", inputSchema: z.strictObject({ tripId: id }), annotations: read, scope: "journiful:read" }, async ({ tripId }, { app, userId }) => {
+    const trip = await app.tripService.getTripById(tripId, userId);
+    if (!trip) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
+    if (!trip.isOrganizer) throw new McpToolError("PERMISSION_DENIED", "Only trip organizers can choose another traveler.");
+    const members = await app.invitationService.getTripMembers(tripId, userId);
+    const travelers = members.map(({ id: memberId, userId: memberUserId, displayName, status, isOrganizer }) => ({
+      id: memberId,
+      displayName,
+      isGuest: memberUserId === null,
+      rsvpStatus: status,
+      isOrganizer,
+    }));
+    return { summary: `${travelers.length} traveler(s) available.`, data: { travelers } };
+  });
+
   registry.register("list_trip_travel", { title: "List trip travel", description: "List travel for a trip. Organizers and Going members see all travel; other members see only their own.", inputSchema: z.strictObject({ tripId: id }), annotations: read, scope: "journiful:read" }, async ({ tripId }, { app, userId }) => {
     const trip = await app.tripService.getTripById(tripId, userId);
     if (!trip) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");

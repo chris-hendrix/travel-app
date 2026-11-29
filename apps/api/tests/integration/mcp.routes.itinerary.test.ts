@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { env } from "@/config/env.js";
-import { invitations, members, mcpWriteProposals, trips } from "@/db/schema/index.js";
+import { invitations, members, mcpWriteProposals, trips, userBlocks } from "@/db/schema/index.js";
 import { InvitationService } from "@/services/invitation.service.js";
 import { buildTestApp } from "../helpers.js";
 import { callMcpTool, createMcpTestAccount, MCP_TEST_ORIGIN } from "../mcp-helpers.js";
@@ -95,11 +95,11 @@ describe("MCP itinerary, travel, and place tools", () => {
     const trip = await seedTrip();
     const createdEvent = await callMcpTool(app, organizer.token, "create_trip_event", {
       tripId: trip.id,
-      event: { name: "Gallery", eventType: "arts_and_entertainment", startTime: "2032-05-02T18:00:00.000Z" },
+      event: { name: "Gallery", eventType: "arts_and_entertainment", startTime: "2032-05-02T18:00:00.000Z", allDay: true },
     });
     const eventId = createdEvent.json<ToolResponse>().result.structuredContent.event.id;
     expect(createdEvent.json<ToolResponse>().result.isError).toBeUndefined();
-    expect((await callMcpTool(app, organizer.token, "update_trip_event", { eventId, changes: { name: "Museum" } })).json<ToolResponse>().result.structuredContent.event.name).toBe("Museum");
+    expect((await callMcpTool(app, organizer.token, "update_trip_event", { eventId, changes: { name: "Museum" } })).json<ToolResponse>().result.structuredContent.event).toMatchObject({ name: "Museum", allDay: true });
     expect((await callMcpTool(app, outsider.token, "update_trip_event", { eventId, changes: { name: "Hidden" } })).json<ToolResponse>().result.isError).toBe(true);
     expect((await callMcpTool(app, organizer.token, "delete_trip_event", { eventId })).json<ToolResponse>().result.isError).toBeUndefined();
 
@@ -126,13 +126,50 @@ describe("MCP itinerary, travel, and place tools", () => {
     expect((await callMcpTool(app, member.token, "delete_trip_travel", { travelId })).json<ToolResponse>().result.isError).toBeUndefined();
     expect(membership).toBeDefined();
 
-    const place = await callMcpTool(app, member.token, "save_trip_place", { tripId: trip.id, place: { name: "Cafe A" } });
+    const place = await callMcpTool(app, member.token, "save_trip_place", { tripId: trip.id, place: { name: "Cafe A", placeType: "food_and_drink" } });
     const placeId = place.json<ToolResponse>().result.structuredContent.place.id;
     expect((await callMcpTool(app, member.token, "pin_trip_place", { placeId, pinned: true })).json<ToolResponse>().result.isError).toBe(true);
     expect((await callMcpTool(app, organizer.token, "pin_trip_place", { placeId, pinned: true })).json<ToolResponse>().result.structuredContent.place.pinnedAt).toBeTruthy();
-    expect((await callMcpTool(app, member.token, "update_trip_place", { placeId, changes: { notes: "Try the pastries" } })).json<ToolResponse>().result.isError).toBeUndefined();
+    expect((await callMcpTool(app, member.token, "update_trip_place", { placeId, changes: { notes: "Try the pastries" } })).json<ToolResponse>().result.structuredContent.place).toMatchObject({ notes: "Try the pastries", placeType: "food_and_drink" });
     expect((await callMcpTool(app, outsider.token, "list_trip_places", { tripId: trip.id })).json<ToolResponse>().result.isError).toBe(true);
     expect((await callMcpTool(app, member.token, "delete_trip_place", { placeId })).json<ToolResponse>().result.isError).toBeUndefined();
+  });
+
+  it("lets only active-trip organizers resolve travelers without exposing contact details", async () => {
+    const trip = await seedTrip();
+    const memberRow = await app.db.query.members.findFirst({
+      where: and(eq(members.tripId, trip.id), eq(members.userId, member.user.id)),
+    });
+    const blocked = await createMcpTestAccount(app);
+    const blockedMember = await app.db.insert(members).values({
+      tripId: trip.id,
+      userId: blocked.user.id,
+      status: "going",
+    }).returning();
+    const guest = await app.guestMemberService.createGuest(trip.id, organizer.user.id, {
+      displayName: "Guest Traveler",
+    });
+    await app.db.insert(userBlocks).values({ blockerId: organizer.user.id, blockedId: blocked.user.id });
+
+    const listed = await callMcpTool(app, organizer.token, "list_trip_travelers", { tripId: trip.id });
+    expect(listed.json<ToolResponse>().result.isError).toBeUndefined();
+    const travelers = listed.json<ToolResponse>().result.structuredContent.travelers;
+    expect(travelers).toEqual(expect.arrayContaining([
+      { id: memberRow!.id, displayName: member.user.displayName, isGuest: false, rsvpStatus: "maybe", isOrganizer: false },
+      { id: guest.id, displayName: "Guest Traveler", isGuest: true, rsvpStatus: "no_response", isOrganizer: false },
+    ]));
+    expect(travelers).toHaveLength(3); // Organizer and the two visible travelers.
+    expect(travelers.map((traveler: Record<string, unknown>) => traveler.id)).not.toContain(blockedMember[0]!.id);
+    expect(JSON.stringify(travelers)).not.toMatch(/phone|email|handle/i);
+
+    const memberDenied = await callMcpTool(app, member.token, "list_trip_travelers", { tripId: trip.id });
+    expect(memberDenied.json<ToolResponse>().result.structuredContent.error.code).toBe("PERMISSION_DENIED");
+    const outsiderDenied = await callMcpTool(app, outsider.token, "list_trip_travelers", { tripId: trip.id });
+    expect(outsiderDenied.json<ToolResponse>().result.structuredContent.error.code).toBe("TRIP_NOT_FOUND");
+
+    await app.db.update(trips).set({ cancelled: true }).where(eq(trips.id, trip.id));
+    const cancelled = await callMcpTool(app, organizer.token, "list_trip_travelers", { tripId: trip.id });
+    expect(cancelled.json<ToolResponse>().result.structuredContent.error.code).toBe("TRIP_NOT_FOUND");
   });
 
   it("requires the proposal owner to approve a structured import in the browser and replays the result", async () => {
