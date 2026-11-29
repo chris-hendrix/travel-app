@@ -21,8 +21,8 @@
     "vapid:generate": "npx web-push generate-vapid-keys"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1175.0",
-    "@aws-sdk/s3-request-presigner": "^3.1175.0",
+    "@aws-sdk/client-s3": "^3.1179.0",
+    "@aws-sdk/s3-request-presigner": "^3.1179.0",
     "@fastify/cookie": "^11.1.5",
     "@fastify/cors": "^11.4.3",
     "@fastify/error": "^4.3.0",
@@ -30,7 +30,7 @@
     "@fastify/jwt": "^10.2.4",
     "@fastify/multipart": "^10.1.9",
     "@fastify/rate-limit": "^11.3.0",
-    "@fastify/static": "^10.1.12",
+    "@fastify/static": "^11.0.0",
     "@fastify/swagger": "^9.9.5",
     "@fastify/swagger-ui": "^6.1.5",
     "@fastify/under-pressure": "^9.2.2",
@@ -51,25 +51,25 @@
     "libphonenumber-js": "^1.13.17",
     "oidc-provider": "^9.15.1",
     "pg": "^8.23.1",
-    "pg-boss": "^12.38.2",
-    "sharp": "^0.35.5",
+    "pg-boss": "^12.40.0",
+    "sharp": "^0.35.6",
     "twilio": "^6.3.1",
     "web-push": "^4.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/oidc-provider": "^9.15.0",
     "@types/pg": "^8.23.1",
     "@types/web-push": "^3.6.4",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "drizzle-seed": "^0.3.1",
     "form-data": "^4.0.6",
     "pino-pretty": "^13.2.0",
     "tsup": "^9.0.0",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
-    "vite": "^8.3.8",
-    "vitest": "^5.1.1"
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
   }
 }
