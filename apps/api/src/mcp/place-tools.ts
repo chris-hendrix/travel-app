@@ -4,7 +4,7 @@ import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
 
 const id = z.string().uuid();
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
-const write = { ...read, readOnlyHint: false } as const;
+const write = { ...read, readOnlyHint: false, idempotentHint: false } as const;
 
 export function registerPlaceTools(registry: McpToolRegistry): void {
   registry.register("list_trip_places", { title: "List trip places", description: "List saved places for a trip, including organizer pins.", inputSchema: z.strictObject({ tripId: id }), annotations: read, scope: "journiful:read" }, async ({ tripId }, { app, userId }) => {

@@ -19,6 +19,7 @@ export async function registerMcpApprovalRoutes(app: FastifyInstance): Promise<v
       )).limit(1);
       if (!proposal || proposal.expiresAt <= new Date()) {
         if (proposal?.status === "pending") await app.db.update(mcpWriteProposals).set({ status: "expired" }).where(eq(mcpWriteProposals.id, proposal.id));
+        if (proposal) return reply.code(410).send({ success: false, error: { code: "APPROVAL_EXPIRED", message: "This approval has expired." } });
         return reply.code(404).send({ success: false, error: { code: "APPROVAL_NOT_FOUND", message: "This approval is unavailable or expired." } });
       }
       return { success: true, proposal: { id: proposal.id, kind: proposal.kind, status: proposal.status, summary: proposal.payload.summary, details: proposal.payload.details, expiresAt: proposal.expiresAt } };

@@ -6,8 +6,16 @@ export type McpApproval = {
   kind: string;
   status: string;
   summary: string;
-  details: unknown;
+  details: McpApprovalDetails;
   expiresAt: string;
+};
+
+export type McpApprovalDetails = {
+  timeZone?: string | null;
+  travelerName?: string;
+  recipients?: { displayName: string }[];
+  phoneNumbers?: string[];
+  [key: string]: unknown;
 };
 
 export const mcpApprovalKeys = {

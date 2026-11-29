@@ -279,14 +279,16 @@ export class InvitationService implements IInvitationService {
     skipped: string[];
     addedMembers: { userId: string; displayName: string }[];
   }> {
+    const queryDb = transaction ?? this.db;
     // Check permission
     const canInvite = await this.permissionsService.canInviteMembers(
       userId,
       tripId,
+      queryDb,
     );
     if (!canInvite) {
       // Check if trip exists for better error message
-      const tripExists = await this.db
+      const tripExists = await queryDb
         .select({ id: trips.id })
         .from(trips)
         .where(eq(trips.id, tripId))
@@ -302,14 +304,14 @@ export class InvitationService implements IInvitationService {
     }
 
     // Fetch inviter display name and trip name for notification bodies
-    const [inviterRow] = await this.db
+    const [inviterRow] = await queryDb
       .select({ displayName: users.displayName })
       .from(users)
       .where(eq(users.id, userId))
       .limit(1);
     const inviterDisplayName = inviterRow?.displayName ?? "Someone";
 
-    const [tripRow] = await this.db
+    const [tripRow] = await queryDb
       .select({ name: trips.name })
       .from(trips)
       .where(eq(trips.id, tripId))
@@ -322,7 +324,7 @@ export class InvitationService implements IInvitationService {
     // for it inside the transaction. Both flows below consult it, because
     // the mutual path is the likelier abuse — inviting the person you are
     // blocked with into a second trip.
-    const blocked = await blockedCounterpartIds(this.db, userId);
+    const blocked = await blockedCounterpartIds(queryDb, userId);
 
     let createdInvitations: DBInvitation[] = [];
     let mutualCreatedInvitations: DBInvitation[] = [];

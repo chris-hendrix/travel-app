@@ -22,6 +22,7 @@ export const QUEUE = {
   TOKEN_BLACKLIST_CLEANUP: "token-blacklist/cleanup",
   PLACE_PHOTOS_PURGE: "place-photos/cleanup",
   PLACE_CACHE_PURGE: "place-cache/cleanup",
+  MCP_PROPOSALS_PURGE: "mcp-proposals/cleanup",
 } as const;
 
 export interface NotificationBatchPayload {

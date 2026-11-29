@@ -134,6 +134,7 @@ export class AccommodationService implements IAccommodationService {
     const canAdd = await this.permissionsService.canAddAccommodation(
       userId,
       tripId,
+      executor,
     );
     if (!canAdd) {
       // Check if trip exists for better error message - select only id column

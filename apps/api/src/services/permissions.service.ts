@@ -9,6 +9,7 @@ import {
 } from "@/db/schema/index.js";
 import { eq, and, or, isNull } from "drizzle-orm";
 import type { AppDatabase } from "@/types/index.js";
+import type { AppDatabaseExecutor } from "@/types/index.js";
 
 /**
  * Permissions Service Interface
@@ -50,7 +51,7 @@ export interface IPermissionsService {
    * @param tripId - The UUID of the trip to check
    * @returns Promise that resolves to true if user is an organizer, false otherwise
    */
-  isOrganizer(userId: string, tripId: string): Promise<boolean>;
+  isOrganizer(userId: string, tripId: string, executor?: AppDatabaseExecutor): Promise<boolean>;
 
   /**
    * Checks if a user is a member of a trip
@@ -70,7 +71,7 @@ export interface IPermissionsService {
    * @param tripId - The UUID of the trip to check
    * @returns Promise that resolves to true if user can add event, false otherwise
    */
-  canAddEvent(userId: string, tripId: string): Promise<boolean>;
+  canAddEvent(userId: string, tripId: string, executor?: AppDatabaseExecutor): Promise<boolean>;
 
   /**
    * Checks if a user can edit an event
@@ -99,7 +100,7 @@ export interface IPermissionsService {
    * @param tripId - The UUID of the trip to check
    * @returns Promise that resolves to true if user can add accommodation, false otherwise
    */
-  canAddAccommodation(userId: string, tripId: string): Promise<boolean>;
+  canAddAccommodation(userId: string, tripId: string, executor?: AppDatabaseExecutor): Promise<boolean>;
 
   /**
    * Checks if a user can edit an accommodation
@@ -132,7 +133,7 @@ export interface IPermissionsService {
    * @param tripId - The UUID of the trip to check
    * @returns Promise that resolves to true if user can add member travel, false otherwise
    */
-  canAddMemberTravel(userId: string, tripId: string): Promise<boolean>;
+  canAddMemberTravel(userId: string, tripId: string, executor?: AppDatabaseExecutor): Promise<boolean>;
 
   /**
    * Checks if a user can edit member travel
@@ -166,7 +167,7 @@ export interface IPermissionsService {
    * @param tripId - The UUID of the trip to check
    * @returns Promise that resolves to true if user can invite members, false otherwise
    */
-  canInviteMembers(userId: string, tripId: string): Promise<boolean>;
+  canInviteMembers(userId: string, tripId: string, executor?: AppDatabaseExecutor): Promise<boolean>;
 
   /**
    * Checks if a user can update their RSVP for a trip
@@ -244,6 +245,7 @@ export interface IPermissionsService {
   canEditMemberTravelWithData(
     userId: string,
     memberTravelData: { tripId: string; memberId: string },
+    executor?: AppDatabaseExecutor,
   ): Promise<boolean>;
 
   /**
@@ -360,8 +362,8 @@ export class PermissionsService implements IPermissionsService {
    * @param tripId - The UUID of the trip to check
    * @returns true if user is an organizer, false otherwise
    */
-  async isOrganizer(userId: string, tripId: string): Promise<boolean> {
-    const result = await this.db
+  async isOrganizer(userId: string, tripId: string, executor: AppDatabaseExecutor = this.db): Promise<boolean> {
+    const result = await executor
       .select({
         tripId: trips.id,
         createdBy: trips.createdBy,
@@ -510,15 +512,15 @@ export class PermissionsService implements IPermissionsService {
    * 1. An organizer (isOrganizer=true), who can always add events, OR
    * 2. A regular member with status='going' AND trip.allowMembersToAddEvents=true
    */
-  async canAddEvent(userId: string, tripId: string): Promise<boolean> {
+  async canAddEvent(userId: string, tripId: string, executor: AppDatabaseExecutor = this.db): Promise<boolean> {
     // First check if user is an organizer (covers both creator and co-organizers)
     // Organizers always have permission to add events
-    if (await this.isOrganizer(userId, tripId)) {
+    if (await this.isOrganizer(userId, tripId, executor)) {
       return true;
     }
 
     // Check if user is a regular member with status='going' AND allowMembersToAddEvents is enabled
-    const result = await this.db
+    const result = await executor
       .select({
         allowMembersToAddEvents: trips.allowMembersToAddEvents,
         memberStatus: members.status,
@@ -598,8 +600,8 @@ export class PermissionsService implements IPermissionsService {
    * Checks if a user can add accommodation to a trip
    * Only organizers can add accommodations
    */
-  async canAddAccommodation(userId: string, tripId: string): Promise<boolean> {
-    return this.isOrganizer(userId, tripId);
+  async canAddAccommodation(userId: string, tripId: string, executor: AppDatabaseExecutor = this.db): Promise<boolean> {
+    return this.isOrganizer(userId, tripId, executor);
   }
 
   /**
@@ -633,8 +635,9 @@ export class PermissionsService implements IPermissionsService {
    * Checks if a user can add member travel to a trip
    * Any member (with any status) can add member travel
    */
-  async canAddMemberTravel(userId: string, tripId: string): Promise<boolean> {
-    return this.isMember(userId, tripId);
+  async canAddMemberTravel(userId: string, tripId: string, executor: AppDatabaseExecutor = this.db): Promise<boolean> {
+    const result = await executor.select({ id: members.id }).from(members).where(and(eq(members.tripId, tripId), eq(members.userId, userId))).limit(1);
+    return result.length > 0;
   }
 
   /**
@@ -674,8 +677,8 @@ export class PermissionsService implements IPermissionsService {
    * Checks if a user can invite members to a trip
    * Only organizers can invite members
    */
-  async canInviteMembers(userId: string, tripId: string): Promise<boolean> {
-    return this.isOrganizer(userId, tripId);
+  async canInviteMembers(userId: string, tripId: string, executor: AppDatabaseExecutor = this.db): Promise<boolean> {
+    return this.isOrganizer(userId, tripId, executor);
   }
 
   /**
@@ -793,9 +796,10 @@ export class PermissionsService implements IPermissionsService {
   async canEditMemberTravelWithData(
     userId: string,
     memberTravelData: { tripId: string; memberId: string },
+    executor: AppDatabaseExecutor = this.db,
   ): Promise<boolean> {
     // Check if user is the owner by looking up the member record
-    const memberResult = await this.db
+    const memberResult = await executor
       .select({ userId: members.userId })
       .from(members)
       .where(eq(members.id, memberTravelData.memberId))
@@ -813,7 +817,7 @@ export class PermissionsService implements IPermissionsService {
     }
 
     // Check if user is an organizer of the trip
-    return this.isOrganizer(userId, memberTravelData.tripId);
+    return this.isOrganizer(userId, memberTravelData.tripId, executor);
   }
 
   /**

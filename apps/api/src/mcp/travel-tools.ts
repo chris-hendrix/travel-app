@@ -3,10 +3,11 @@ import { and, eq } from "drizzle-orm";
 import { createMemberTravelSchema, updateMemberTravelSchema } from "@journiful/shared/schemas";
 import { z } from "zod";
 import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
+import { MemberTravelConflictError } from "@/errors.js";
 
 const id = z.string().uuid();
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
-const write = { ...read, readOnlyHint: false } as const;
+const write = { ...read, readOnlyHint: false, idempotentHint: false } as const;
 
 export function registerTravelTools(registry: McpToolRegistry): void {
   registry.register("list_trip_travel", { title: "List trip travel", description: "List travel for a trip. Organizers and Going members see all travel; other members see only their own.", inputSchema: z.strictObject({ tripId: id }), annotations: read, scope: "journiful:read" }, async ({ tripId }, { app, userId }) => {
@@ -34,8 +35,13 @@ export function registerTravelTools(registry: McpToolRegistry): void {
     if (existing.some((leg) => leg.memberId === targetMemberId && leg.travelType === travel.travelType)) {
       throw new McpToolError("TRAVEL_ALREADY_EXISTS", "This traveler already has a live leg in that direction. Review it before using the update tool.");
     }
-    const created = await app.memberTravelService.createMemberTravel(userId, tripId, travel);
-    if (!created.created) throw new McpToolError("TRAVEL_ALREADY_EXISTS", "A travel leg was added concurrently. Review it before updating.");
+    let created;
+    try {
+      created = await app.memberTravelService.createMemberTravelInsertOnly(userId, tripId, travel);
+    } catch (error) {
+      if (error instanceof MemberTravelConflictError) throw new McpToolError("TRAVEL_ALREADY_EXISTS", "A travel leg already exists. Review it before updating.");
+      throw error;
+    }
     return { summary: `Added ${created.memberTravel.travelType} travel.`, data: { travel: created.memberTravel } };
   });
   registry.register("update_trip_travel", { title: "Update trip travel", description: "Update an existing travel leg. Members may update their own leg; organizers may update any member or guest.", inputSchema: z.strictObject({ travelId: id, changes: updateMemberTravelSchema }), annotations: write, scope: "journiful:write" }, async ({ travelId, changes }, { app, userId }) => {

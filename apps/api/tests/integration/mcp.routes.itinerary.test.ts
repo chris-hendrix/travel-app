@@ -47,6 +47,18 @@ async function seedTrip() {
 }
 
 describe("MCP itinerary, travel, and place tools", () => {
+  it("returns an owner-specific expired response without revealing approvals to other accounts", async () => {
+    const trip = await seedTrip();
+    const preview = await callMcpTool(app, organizer.token, "propose_trip_cancellation", { tripId: trip.id });
+    const proposalId = preview.json<ToolResponse>().result.structuredContent.proposal.id as string;
+    await app.db.update(mcpWriteProposals).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(mcpWriteProposals.id, proposalId));
+    const owner = await app.inject({ method: "GET", url: `/api/mcp/approvals/${proposalId}`, headers: { authorization: `Bearer ${app.jwt.sign({ sub: organizer.user.id })}` } });
+    const other = await app.inject({ method: "GET", url: `/api/mcp/approvals/${proposalId}`, headers: { authorization: `Bearer ${app.jwt.sign({ sub: outsider.user.id })}` } });
+    expect(owner.statusCode).toBe(410);
+    expect(owner.json().error.code).toBe("APPROVAL_EXPIRED");
+    expect(other.statusCode).toBe(404);
+  });
+
   it("applies parent access to event and stay lists and direct reads", async () => {
     const trip = await seedTrip();
     const event = await app.eventService.createEvent(organizer.user.id, trip.id, {
@@ -72,7 +84,7 @@ describe("MCP itinerary, travel, and place tools", () => {
       ["list_trip_events", { tripId: trip.id }], ["get_trip_event", { eventId: event.id }],
       ["list_trip_stays", { tripId: trip.id }], ["get_trip_stay", { stayId: stay.id }],
       ["list_trip_travel", { tripId: trip.id }], ["get_trip_travel", { travelId: travel.memberTravel.id }],
-      ["list_trip_places", { tripId: trip.id }],
+      ["list_trip_places", { tripId: trip.id }], ["suggest_trip_mutuals", { tripId: trip.id }],
     ] as const) {
       expect((await callMcpTool(app, organizer.token, tool, input)).json<ToolResponse>().result.isError).toBe(true);
     }
@@ -189,6 +201,8 @@ describe("MCP itinerary, travel, and place tools", () => {
     const first = await callMcpTool(app, member.token, "preview_reservation_import", { kind: "travel", tripId: trip.id, travel: { travelType: "arrival", arrivalTime: "2032-07-01T13:00:00.000Z", arrivalLocation: "LIS T1" } });
     const firstId = first.json<ToolResponse>().result.structuredContent.proposal.id as string;
     const session = app.jwt.sign({ sub: member.user.id });
+    const preview = await app.inject({ method: "GET", url: `/api/mcp/approvals/${firstId}`, headers: { authorization: `Bearer ${session}` } });
+    expect(preview.json().proposal.details).toMatchObject({ travelerName: member.user.displayName, timeZone: "Europe/Lisbon" });
     await app.inject({ method: "POST", url: `/api/mcp/approvals/${firstId}/decision`, headers: { authorization: `Bearer ${session}`, origin: frontend, "x-journiful-approval": "1" }, payload: { decision: "approve" } });
     await app.memberTravelService.updateMemberTravel(member.user.id, existing.memberTravel.id, { arrivalLocation: "REST edit" });
     const stale = await callMcpTool(app, member.token, "apply_mcp_approval", { proposalId: firstId });
@@ -202,6 +216,15 @@ describe("MCP itinerary, travel, and place tools", () => {
     await app.inject({ method: "POST", url: `/api/mcp/approvals/${refreshedId}/decision`, headers: { authorization: `Bearer ${session}`, origin: frontend, "x-journiful-approval": "1" }, payload: { decision: "approve" } });
     const applied = await callMcpTool(app, member.token, "apply_mcp_approval", { proposalId: refreshedId });
     expect(applied.json<ToolResponse>().result.structuredContent.travel).toMatchObject({ id: existing.memberTravel.id, arrivalLocation: "LIS arrivals" });
+
+    // PostgreSQL's default timestamp can carry microseconds; an untouched
+    // freshly inserted row must still match the version shown in preview.
+    const fresh = await app.memberTravelService.createMemberTravel(member.user.id, trip.id, { travelType: "departure", departureTime: "2032-07-04T12:00:00.000Z", departureLocation: "LIS" });
+    const freshProposal = await callMcpTool(app, member.token, "preview_reservation_import", { kind: "travel", tripId: trip.id, travel: { travelType: "departure", departureTime: "2032-07-04T13:00:00.000Z", departureLocation: "LIS T1" } });
+    const freshId = freshProposal.json<ToolResponse>().result.structuredContent.proposal.id as string;
+    await app.inject({ method: "POST", url: `/api/mcp/approvals/${freshId}/decision`, headers: { authorization: `Bearer ${session}`, origin: frontend, "x-journiful-approval": "1" }, payload: { decision: "approve" } });
+    const freshApplied = await callMcpTool(app, member.token, "apply_mcp_approval", { proposalId: freshId });
+    expect(freshApplied.json<ToolResponse>().result.structuredContent.travel).toMatchObject({ id: fresh.memberTravel.id, departureLocation: "LIS T1" });
   });
 
   it("rolls back invitation writes when durable SMS queue insertion fails", async () => {

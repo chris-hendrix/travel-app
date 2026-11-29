@@ -135,7 +135,7 @@ export class EventService implements IEventService {
     executor: AppDatabaseExecutor = this.db,
   ): Promise<Event> {
     // Check if user can add events to this trip
-    const canAdd = await this.permissionsService.canAddEvent(userId, tripId);
+    const canAdd = await this.permissionsService.canAddEvent(userId, tripId, executor);
     if (!canAdd) {
       // Check if trip exists for better error message - select only id column
       const tripExists = await executor

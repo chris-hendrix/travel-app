@@ -39,7 +39,7 @@ const annotations = {
   idempotentHint: true,
   openWorldHint: false,
 } as const;
-const writeAnnotations = { ...annotations, readOnlyHint: false };
+const writeAnnotations = { ...annotations, readOnlyHint: false, idempotentHint: false };
 
 function tripUrl(app: FastifyInstance, tripId: string) {
   const origin = app.config.FRONTEND_URL.split(",")[0]?.trim() || "https://journiful.app";

@@ -2,6 +2,8 @@ import {
   users,
   invitations,
   pushSubscriptions,
+  mcpPilotEnrollments,
+  mcpOAuthRecords,
   type User,
 } from "@/db/schema/index.js";
 import type { AppDatabase } from "@/types/index.js";
@@ -77,6 +79,8 @@ export class UserService implements IUserService {
       await tx
         .delete(pushSubscriptions)
         .where(eq(pushSubscriptions.userId, userId));
+      await tx.delete(mcpOAuthRecords).where(eq(mcpOAuthRecords.userId, userId));
+      await tx.delete(mcpPilotEnrollments).where(eq(mcpPilotEnrollments.userId, userId));
 
       const updated: User[] = await tx
         .update(users)

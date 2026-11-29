@@ -1,6 +1,6 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { members, mcpWriteProposals, trips } from "@/db/schema/index.js";
+import { members, mcpWriteProposals, trips, users } from "@/db/schema/index.js";
 import { createInvitationsSchema, createEventSchema, createAccommodationSchema, createMemberTravelSchema } from "@journiful/shared/schemas";
 import type { CreateAccommodationInput, CreateEventInput, CreateInvitationsInput, CreateMemberTravelInput, UpdateMemberTravelInput } from "@journiful/shared/schemas";
 import type { EventService } from "@/services/event.service.js";
@@ -12,7 +12,7 @@ import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
 
 const id = z.string().uuid();
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
-const write = { ...read, readOnlyHint: false } as const;
+const write = { ...read, readOnlyHint: false, idempotentHint: false } as const;
 const proposalInput = z.strictObject({
   kind: z.enum(["event", "stay", "travel"]),
   tripId: id,
@@ -45,16 +45,17 @@ export function registerProposalTools(registry: McpToolRegistry): void {
     if (input.kind === "travel" && input.travel?.memberId && !trip.isOrganizer) throw new McpToolError("PERMISSION_DENIED", "Members can import travel only for themselves.");
     const { kind, tripId, event, stay, travel } = input;
     let data: Record<string, unknown> = kind === "event" ? { event } : kind === "stay" ? { stay } : { travel };
-    let details: Record<string, unknown> = data;
+    let details: Record<string, unknown> = { ...data, timeZone: trip.preferredTimezone };
     let summary = `Add this ${kind} reservation to ${trip.name}?`;
     if (kind === "travel" && travel) {
       const ownMember = travel.memberId ? undefined : (await app.db.select({ id: members.id }).from(members).where(and(eq(members.tripId, tripId), eq(members.userId, userId))).limit(1))[0];
       const targetMemberId = travel.memberId ?? ownMember?.id;
       if (!targetMemberId) throw new McpToolError("TRIP_NOT_FOUND", "Trip member not found.");
+      const [targetMember] = await app.db.select({ guestDisplayName: members.guestDisplayName, displayName: users.displayName }).from(members).leftJoin(users, eq(users.id, members.userId)).where(and(eq(members.id, targetMemberId), eq(members.tripId, tripId))).limit(1);
       const current = (await app.memberTravelService.getMemberTravelByTrip(tripId)).find((leg) => leg.memberId === targetMemberId && leg.travelType === travel.travelType);
       if (current) {
         data = { travel, existingTravelId: current.id, expectedUpdatedAt: current.updatedAt.toISOString() };
-        details = { current: { travelType: current.travelType, departureLocation: current.departureLocation, departureTime: current.departureTime, arrivalLocation: current.arrivalLocation, arrivalTime: current.arrivalTime, transportMode: current.transportMode, flightNumber: current.flightNumber, details: current.details }, proposed: travel };
+        details = { travelerName: targetMember?.displayName ?? targetMember?.guestDisplayName ?? "Trip member", current: { travelType: current.travelType, departureLocation: current.departureLocation, departureTime: current.departureTime, arrivalLocation: current.arrivalLocation, arrivalTime: current.arrivalTime, transportMode: current.transportMode, flightNumber: current.flightNumber, details: current.details }, proposed: travel, timeZone: trip.preferredTimezone };
         summary = `Update the existing ${travel.travelType} travel on ${trip.name}?`;
       }
     }
@@ -71,7 +72,10 @@ export function registerProposalTools(registry: McpToolRegistry): void {
     const trip = await app.tripService.getTripById(tripId, userId);
     if (!trip) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
     const phones = recipients.phoneNumbers ?? [];
-    const details = { phoneNumbers: phones.map((phone) => `•••${phone.slice(-4)}`), mutualIds: recipients.userIds ?? [] };
+    const mutualRows = recipients.userIds?.length
+      ? await app.db.select({ id: users.id, displayName: users.displayName }).from(users).where(inArray(users.id, recipients.userIds))
+      : [];
+    const details = { phoneNumbers: phones.map((phone) => `•••${phone.slice(-4)}`), recipients: mutualRows.map(({ displayName }) => ({ displayName })) };
     const proposal = await createProposal(app, userId, tripId, "invite", { summary: `Invite selected people to ${trip.name}?`, details, data: recipients });
     return { summary: `Review recipients and approve the invitation in Journiful: ${proposal.url}`, data: { proposal } };
   });
@@ -168,6 +172,8 @@ export function registerProposalTools(registry: McpToolRegistry): void {
   });
 
   registry.register("suggest_trip_mutuals", { title: "Suggest trip mutuals", description: "Find Journiful mutuals an organizer can invite to a trip. No address book is accessed.", inputSchema: z.strictObject({ tripId: id, limit: z.number().int().min(1).max(25).default(20) }), annotations: read, scope: "journiful:read" }, async ({ tripId, limit }, { app, userId }) => {
+    const trip = await app.tripService.getTripById(tripId, userId);
+    if (!trip || !trip.isOrganizer) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
     const result = await app.mutualsService.getMutualSuggestions({ userId, tripId, limit });
     return { summary: `${result.mutuals.length} mutual suggestion(s).`, data: { mutuals: result.mutuals.map(({ id: userId, displayName, profilePhotoUrl, sharedTrips }) => ({ userId, displayName, profilePhotoUrl, sharedTrips })), nextCursor: result.nextCursor } };
   });

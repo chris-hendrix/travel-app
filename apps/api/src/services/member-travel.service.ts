@@ -104,6 +104,7 @@ export interface IMemberTravelService {
     data: CreateMemberTravelInput,
     executor?: AppDatabaseExecutor,
   ): Promise<CreateMemberTravelResult>;
+  createMemberTravelInsertOnly(userId: string, tripId: string, data: CreateMemberTravelInput): Promise<CreateMemberTravelResult>;
 
   /**
    * Gets a member travel record by ID
@@ -216,12 +217,10 @@ export class MemberTravelService implements IMemberTravelService {
     tripId: string,
     data: CreateMemberTravelInput,
     executor: AppDatabaseExecutor = this.db,
+    insertOnly = false,
   ): Promise<CreateMemberTravelResult> {
     // Check if user can add member travel to this trip (any member can)
-    const canAdd = await this.permissionsService.canAddMemberTravel(
-      userId,
-      tripId,
-    );
+    const canAdd = await this.permissionsService.canAddMemberTravel(userId, tripId, executor);
     if (!canAdd) {
       // Check if trip exists for better error message - select only id column
       const tripExists = await executor
@@ -260,10 +259,7 @@ export class MemberTravelService implements IMemberTravelService {
 
       if (ownMember?.id !== data.memberId) {
         // Delegation: organizer creating travel for another member
-        const isOrganizer = await this.permissionsService.isOrganizer(
-          userId,
-          tripId,
-        );
+        const isOrganizer = await this.permissionsService.isOrganizer(userId, tripId, executor);
         if (!isOrganizer) {
           throw new PermissionDeniedError(
             "Permission denied: only organizers can add travel for other members",
@@ -350,6 +346,7 @@ export class MemberTravelService implements IMemberTravelService {
     // client's save from filing a second row and drawing the member
     // twice on the board.
     if (existing) {
+      if (insertOnly) throw new MemberTravelConflictError();
       const [updated] = await executor
         .update(memberTravel)
         .set({ ...values, updatedAt: new Date() })
@@ -395,6 +392,7 @@ export class MemberTravelService implements IMemberTravelService {
         .returning();
     } catch (error) {
       if (!isPairLiveConflict(error)) throw error;
+      if (insertOnly) throw new MemberTravelConflictError();
 
       // The winner's row is committed (an INSERT only reports the
       // conflict once the row it collided with is), so this statement
@@ -424,6 +422,10 @@ export class MemberTravelService implements IMemberTravelService {
     }
 
     return { memberTravel: travel, created: true };
+  }
+
+  async createMemberTravelInsertOnly(userId: string, tripId: string, data: CreateMemberTravelInput): Promise<CreateMemberTravelResult> {
+    return this.createMemberTravel(userId, tripId, data, this.db, true);
   }
 
   /**
@@ -572,7 +574,7 @@ export class MemberTravelService implements IMemberTravelService {
     const canEdit = await this.permissionsService.canEditMemberTravelWithData(userId, {
       tripId: travelRecord.tripId,
       memberId: travelRecord.memberId,
-    });
+    }, executor);
     if (!canEdit) {
       throw new PermissionDeniedError(
         "Permission denied: only the owner or trip organizers can edit member travel",
@@ -608,7 +610,7 @@ export class MemberTravelService implements IMemberTravelService {
       .update(memberTravel)
       .set(updateData)
       .where(expectedUpdatedAt
-        ? and(eq(memberTravel.id, memberTravelId), eq(memberTravel.updatedAt, expectedUpdatedAt), isNull(memberTravel.deletedAt))
+        ? and(eq(memberTravel.id, memberTravelId), sql`date_trunc('milliseconds', ${memberTravel.updatedAt}) = ${expectedUpdatedAt}`, isNull(memberTravel.deletedAt))
         : eq(memberTravel.id, memberTravelId))
       .returning();
 
