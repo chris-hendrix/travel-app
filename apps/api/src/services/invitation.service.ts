@@ -8,7 +8,7 @@ import {
   type Invitation as DBInvitation,
 } from "@/db/schema/index.js";
 import { eq, and, inArray, isNotNull, isNull, count, sql } from "drizzle-orm";
-import type { AppDatabase } from "@/types/index.js";
+import type { AppDatabase, AppTransaction } from "@/types/index.js";
 import type { IPermissionsService } from "./permissions.service.js";
 import type { ISMSService } from "./sms.service.js";
 import type { INotificationService } from "./notification.service.js";
@@ -29,7 +29,7 @@ import {
   phoneForViewer,
 } from "@/lib/phone-visibility.js";
 import type { MemberWithProfile } from "@journiful/shared/types";
-import type { PgBoss } from "pg-boss";
+import { fromDrizzle, type PgBoss } from "pg-boss";
 import { QUEUE } from "@/queues/types.js";
 import type { InvitationSendPayload } from "@/queues/types.js";
 import {
@@ -103,11 +103,19 @@ export interface IInvitationService {
     tripId: string,
     phoneNumbers: string[],
     userIds?: string[],
+    transaction?: AppTransaction,
   ): Promise<{
     invitations: DBInvitation[];
     skipped: string[];
     addedMembers: { userId: string; displayName: string }[];
   }>;
+
+  completeMcpInvitations(
+    userId: string,
+    tripId: string,
+    phoneNumbers: string[],
+    result: { invitations: DBInvitation[]; skipped: string[]; addedMembers: { userId: string; displayName: string }[] },
+  ): Promise<void>;
 
   /**
    * Gets all invitations for a trip
@@ -265,19 +273,22 @@ export class InvitationService implements IInvitationService {
     tripId: string,
     phoneNumbers: string[],
     userIds: string[] = [],
+    transaction?: AppTransaction,
   ): Promise<{
     invitations: DBInvitation[];
     skipped: string[];
     addedMembers: { userId: string; displayName: string }[];
   }> {
+    const queryDb = transaction ?? this.db;
     // Check permission
     const canInvite = await this.permissionsService.canInviteMembers(
       userId,
       tripId,
+      queryDb,
     );
     if (!canInvite) {
       // Check if trip exists for better error message
-      const tripExists = await this.db
+      const tripExists = await queryDb
         .select({ id: trips.id })
         .from(trips)
         .where(eq(trips.id, tripId))
@@ -293,14 +304,14 @@ export class InvitationService implements IInvitationService {
     }
 
     // Fetch inviter display name and trip name for notification bodies
-    const [inviterRow] = await this.db
+    const [inviterRow] = await queryDb
       .select({ displayName: users.displayName })
       .from(users)
       .where(eq(users.id, userId))
       .limit(1);
     const inviterDisplayName = inviterRow?.displayName ?? "Someone";
 
-    const [tripRow] = await this.db
+    const [tripRow] = await queryDb
       .select({ name: trips.name })
       .from(trips)
       .where(eq(trips.id, tripId))
@@ -313,7 +324,7 @@ export class InvitationService implements IInvitationService {
     // for it inside the transaction. Both flows below consult it, because
     // the mutual path is the likelier abuse — inviting the person you are
     // blocked with into a second trip.
-    const blocked = await blockedCounterpartIds(this.db, userId);
+    const blocked = await blockedCounterpartIds(queryDb, userId);
 
     let createdInvitations: DBInvitation[] = [];
     let mutualCreatedInvitations: DBInvitation[] = [];
@@ -321,10 +332,13 @@ export class InvitationService implements IInvitationService {
     let newPhones: string[] = [];
     const addedMembers: { userId: string; displayName: string }[] = [];
 
+    const safeName = inviterDisplayName.slice(0, 20);
+    const safeTrip = tripName.slice(0, 30);
+
     // Track phone-based auto-added users for sms_invite notifications
     const phoneAutoAddedUserIds: string[] = [];
 
-    await this.db.transaction(async (tx) => {
+    const writeInvitations = async (tx: AppTransaction) => {
       // Count current members
       const countResult = await tx
         .select({ value: count() })
@@ -771,64 +785,70 @@ export class InvitationService implements IInvitationService {
           }
         }
       }
-    });
 
-    // Send invitation SMS via queue or fallback to inline delivery
-    // Each phone gets a unique deep link to its invitation
-    const safeName = inviterDisplayName.slice(0, 20);
-    const safeTrip = tripName.slice(0, 30);
-    const phoneToInvitationId = new Map(
-      createdInvitations.map((inv) => [inv.inviteePhone, inv.id]),
-    );
-    if (this.boss && newPhones.length > 0) {
-      await this.boss.insert(
-        QUEUE.INVITATION_SEND,
-        newPhones.map((phone) => ({
-          data: {
-            phoneNumber: phone,
-            message: `${safeName} invited you to "${safeTrip}" on Journiful!\n${this.frontendUrl}/invite?id=${phoneToInvitationId.get(phone)}`,
-          } as InvitationSendPayload,
-        })),
-      );
-    } else {
-      for (const phone of newPhones) {
-        await this.smsService.sendMessage(
-          phone,
-          `${safeName} invited you to "${safeTrip}" on Journiful!\n${this.frontendUrl}/invite?id=${phoneToInvitationId.get(phone)}`,
-          "invite",
+      // Keep the durable SMS jobs in the same PostgreSQL transaction as the
+      // invitation and membership rows. If queue insertion fails, none of the
+      // invitation writes commit without their delivery work.
+      if (this.boss) {
+        const phoneToInvitationId = new Map(
+          createdInvitations.map((invitation) => [invitation.inviteePhone, invitation.id]),
         );
+        const jobs = [
+          ...newPhones.map((phone) => {
+            const invitationId = phoneToInvitationId.get(phone);
+            return invitationId ? {
+              id: invitationId,
+              singletonKey: invitationId,
+              data: {
+                phoneNumber: phone,
+                message: `${safeName} invited you to "${safeTrip}" on Journiful!\n${this.frontendUrl}/invite?id=${invitationId}`,
+              } satisfies InvitationSendPayload,
+            } : null;
+          }),
+          ...mutualCreatedInvitations.map((invitation) => ({
+            id: invitation.id,
+            singletonKey: invitation.id,
+            data: {
+              phoneNumber: invitation.inviteePhone,
+              message: `${safeName} invited you to "${safeTrip}" on Journiful!\n${this.frontendUrl}/invite?id=${invitation.id}`,
+            } satisfies InvitationSendPayload,
+          })),
+        ].filter((job): job is NonNullable<typeof job> => job !== null);
+        if (jobs.length > 0) {
+          await this.boss.insert(QUEUE.INVITATION_SEND, jobs, {
+            db: fromDrizzle(tx, sql),
+          });
+        }
       }
-    }
+    };
+    if (transaction) await writeInvitations(transaction);
+    else await this.db.transaction(writeInvitations);
 
-    // Send invitation SMS for mutual invites via queue or fallback to inline delivery
-    const mutualPhoneToInvitationId = new Map(
-      mutualCreatedInvitations.map((inv) => [inv.inviteePhone, inv.id]),
-    );
-    const mutualPhonesForSms = mutualCreatedInvitations.map(
-      (inv) => inv.inviteePhone,
-    );
-    if (this.boss && mutualPhonesForSms.length > 0) {
-      await this.boss.insert(
-        QUEUE.INVITATION_SEND,
-        mutualPhonesForSms.map((phone) => ({
-          data: {
-            phoneNumber: phone,
-            message: `${safeName} invited you to "${safeTrip}" on Journiful!\n${this.frontendUrl}/invite?id=${mutualPhoneToInvitationId.get(phone)}`,
-          } as InvitationSendPayload,
-        })),
-      );
-    } else {
-      for (const phone of mutualPhonesForSms) {
-        await this.smsService.sendMessage(
-          phone,
-          `${safeName} invited you to "${safeTrip}" on Journiful!\n${this.frontendUrl}/invite?id=${mutualPhoneToInvitationId.get(phone)}`,
-          "invite",
-        );
-      }
-    }
-
-    // Merge mutual invitations into createdInvitations for the return value
+    // With a caller-owned transaction, let that caller commit first. In
+    // particular, notification inserts cannot reference membership rows that
+    // are still uncommitted on this connection.
     createdInvitations = [...createdInvitations, ...mutualCreatedInvitations];
+    if (transaction) return { invitations: createdInvitations, skipped, addedMembers };
+
+    // Tests and isolated installations without pg-boss retain the existing
+    // best-effort inline fallback. Production queues are committed above.
+    if (!this.boss) {
+      for (const phone of newPhones) {
+        const invitationId = createdInvitations.find((invitation) => invitation.inviteePhone === phone)?.id;
+        await this.smsService.sendMessage(
+          phone,
+          `${safeName} invited you to "${safeTrip}" on Journiful!\n${this.frontendUrl}/invite?id=${invitationId}`,
+          "invite",
+        );
+      }
+      for (const invitation of mutualCreatedInvitations) {
+        await this.smsService.sendMessage(
+          invitation.inviteePhone,
+          `${safeName} invited you to "${safeTrip}" on Journiful!\n${this.frontendUrl}/invite?id=${invitation.id}`,
+          "invite",
+        );
+      }
+    }
 
     // Send sms_invite notifications for existing users auto-added via phone
     for (const autoAddedUserId of phoneAutoAddedUserIds) {
@@ -865,8 +885,52 @@ export class InvitationService implements IInvitationService {
         this.logger?.error(err, "Failed to send mutual_invite notification");
       }
     }
-
     return { invitations: createdInvitations, skipped, addedMembers };
+  }
+
+  /** Dispatch invitation side effects after an MCP-owned transaction commits. */
+  async completeMcpInvitations(
+    userId: string,
+    tripId: string,
+    phoneNumbers: string[],
+    result: { invitations: DBInvitation[]; skipped: string[]; addedMembers: { userId: string; displayName: string }[] },
+  ): Promise<void> {
+    const [inviter] = await this.db.select({ displayName: users.displayName }).from(users).where(eq(users.id, userId)).limit(1);
+    const [trip] = await this.db.select({ name: trips.name }).from(trips).where(eq(trips.id, tripId)).limit(1);
+    const safeName = (inviter?.displayName ?? "Someone").slice(0, 20);
+    const safeTrip = (trip?.name ?? "a trip").slice(0, 30);
+
+    if (!this.boss) {
+      for (const invitation of result.invitations) {
+        await this.smsService.sendMessage(
+          invitation.inviteePhone,
+          `${safeName} invited you to "${safeTrip}" on Journiful!\n${this.frontendUrl}/invite?id=${invitation.id}`,
+          "invite",
+        );
+      }
+    }
+
+    if (result.addedMembers.length === 0) return;
+    const addedById = new Map(result.addedMembers.map((member) => [member.userId, member]));
+    const usersById = await this.db.select({ id: users.id, phoneNumber: users.phoneNumber }).from(users).where(inArray(users.id, [...addedById.keys()]));
+    const phoneSet = new Set(phoneNumbers);
+    for (const user of usersById) {
+      const added = addedById.get(user.id);
+      if (!added) continue;
+      try {
+        const viaPhone = phoneSet.has(user.phoneNumber);
+        await this.notificationService.createNotification({
+          userId: added.userId,
+          tripId,
+          type: viaPhone ? "sms_invite" : "mutual_invite",
+          title: "Trip invitation",
+          body: `${safeName} invited you to ${safeTrip}`,
+          data: { inviterId: userId },
+        });
+      } catch (err) {
+        this.logger?.error(err, "Failed to send invitation notification");
+      }
+    }
   }
 
   /**

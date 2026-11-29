@@ -94,7 +94,8 @@
         }
       ],
       "./plugins/withAndroidSigning.cjs",
-      "./plugins/withIosOpaqueIcon.cjs"
+      "./plugins/withIosOpaqueIcon.cjs",
+      "expo-image"
     ],
     "extra": {
       "router": {},

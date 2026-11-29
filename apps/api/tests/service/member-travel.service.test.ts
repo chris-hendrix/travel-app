@@ -225,6 +225,19 @@ describe("member-travel.service", () => {
       expect(travel.tripId).toBe(testTripId);
     });
 
+    it("keeps an existing leg unchanged when an insert-only MCP create conflicts", async () => {
+      const before = await db.select().from(memberTravel).where(eq(memberTravel.id, testMemberTravelId)).then((rows) => rows[0]!);
+      await expect(memberTravelService.createMemberTravel(
+        testMember1Id,
+        testTripId,
+        { travelType: before.travelType, departureLocation: "MCP overwrite attempt" },
+        db,
+        true,
+      )).rejects.toThrow(MemberTravelConflictError);
+      const after = await db.select().from(memberTravel).where(eq(memberTravel.id, testMemberTravelId)).then((rows) => rows[0]!);
+      expect(after).toEqual(before);
+    });
+
     it("should persist flightNumber and all flight fields on create", async () => {
       // A departure for member 1: the seeded row holds that member's
       // *arrival*, so this pair is free and the call takes the insert

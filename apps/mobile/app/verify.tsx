@@ -11,6 +11,7 @@ import { destinationForRequiresProfile } from "@/lib/queries/auth";
 import { toErrorCopy } from "@/lib/queries/errors";
 import { isDemoIdentity, useAuth } from "@/lib/authStore";
 import { Column } from "@/components/ui/Column";
+import { afterSignInDestination } from "@/lib/mcp-approval";
 
 /** Seconds before the code may be asked for again. The API has its own
  *  limit; this is so a thumb cannot find it. */
@@ -65,7 +66,8 @@ export default function Verify() {
         // The next route comes from the server's `requiresProfile` flag:
         // first-time users finish onboarding, everyone else lands on trips.
         const { requiresProfile } = await verifyCode(value);
-        router.replace(destinationForRequiresProfile(requiresProfile));
+        const destination = destinationForRequiresProfile(requiresProfile);
+        router.replace(afterSignInDestination(destination));
       } catch (caught) {
         // Surfacing decision (consistent with Tasks 1-5): `verifyCode`
         // in `lib/queries/auth.ts` throws the raw `ApiError`; the screen
@@ -126,7 +128,7 @@ export default function Verify() {
     }
   }
 
-  if (sessionUser?.profileComplete) return <Redirect href="/trips" />;
+  if (sessionUser?.profileComplete) return <Redirect href={afterSignInDestination("/trips")} />;
   if (sessionUser) return <Redirect href="/complete-profile" />;
   if (!pendingPhone) return <Redirect href="/" />;
 

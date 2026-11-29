@@ -91,9 +91,7 @@ describe("a genuine session still redirects off /login", () => {
     // could not cover the browser back button, so every real session
     // redirect now shares the one `isDemoIdentity` predicate (see
     // `__tests__/demo-session-gates.test.ts` for the whole class).
-    expect(login).toMatch(
-      /if \(user && !isDemoIdentity\(user\)\) return <Redirect href="\/trips" \/>;/,
-    );
+    expect(login).toContain('if (user && !isDemoIdentity(user)) return <Redirect href={afterSignInDestination("/trips")} />;');
     // The fix lives in the shared predicate, not in a local copy:
     // login learns one predicate, never the demo's teardown or scope.
     expect(login).not.toContain("getDemoAuthUser");

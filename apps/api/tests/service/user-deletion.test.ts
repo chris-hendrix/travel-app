@@ -10,6 +10,8 @@ import {
   payments,
   paymentParticipants,
   pushSubscriptions,
+  mcpPilotEnrollments,
+  mcpOAuthRecords,
 } from "@/db/schema/index.js";
 import { eq } from "drizzle-orm";
 import { UserService, DELETED_DISPLAY_NAME } from "@/services/user.service.js";
@@ -137,6 +139,22 @@ describe("user.service deleteAccount (Task 26)", () => {
 
     const row = await readUser();
     expect(row.deletedAt).toBeInstanceOf(Date);
+  });
+
+  it("unlinks pilot enrollment and revokes MCP grants when the account is deleted", async () => {
+    await db.insert(mcpPilotEnrollments).values({ phoneNumber: phone, userId });
+    await db.insert(mcpOAuthRecords).values({
+      issuer: "https://mcp-test.journiful.app",
+      model: "Grant",
+      key: `grant-${userId}`,
+      payload: {} as never,
+      userId,
+    });
+
+    await userService.deleteAccount(userId);
+
+    expect(await db.query.mcpPilotEnrollments.findFirst({ where: eq(mcpPilotEnrollments.phoneNumber, phone) })).toBeUndefined();
+    expect(await db.query.mcpOAuthRecords.findFirst({ where: eq(mcpOAuthRecords.userId, userId) })).toBeUndefined();
   });
 
   it("moves the phone number to a deleted: tombstone and frees the number", async () => {

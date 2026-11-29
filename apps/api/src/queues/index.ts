@@ -304,6 +304,19 @@ export default fp(
       fastify.log.info({ deleted }, "place-cache purge completed");
     });
 
+    // Remove source reservation and invite details shortly after expiry.
+    // Keep completed outcomes for seven days so assistant retries replay safely.
+    await boss.createQueue(QUEUE.MCP_PROPOSALS_PURGE);
+    await boss.schedule(QUEUE.MCP_PROPOSALS_PURGE, "30 4 * * *");
+    await boss.work(QUEUE.MCP_PROPOSALS_PURGE, async () => {
+      const result = await fastify.db.execute(sql`
+        DELETE FROM mcp_write_proposals
+        WHERE (status = 'completed' AND expires_at < now() - interval '7 days')
+           OR (status <> 'completed' AND expires_at < now())
+      `);
+      fastify.log.info({ deleted: result.rowCount }, "MCP proposal purge completed");
+    });
+
     fastify.log.info("queue workers registered");
   },
   {

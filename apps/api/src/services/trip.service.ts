@@ -20,11 +20,12 @@ import {
   gt,
   isNotNull,
   or,
+  ilike,
   min,
   max,
 } from "drizzle-orm";
 import type { CreateTripInput, UpdateTripInput } from "@journiful/shared/schemas";
-import type { AppDatabase } from "@/types/index.js";
+import type { AppDatabase, AppDatabaseExecutor } from "@/types/index.js";
 import type { IPermissionsService } from "./permissions.service.js";
 import type { IGeocodingService } from "@/services/geocoding.service.js";
 import type { INotificationService } from "./notification.service.js";
@@ -146,6 +147,14 @@ type TripPreview = Pick<
  */
 export type TripDetailResult = (Trip | TripPreview) & TripMembershipMeta;
 
+export type TripCancellationSideEffects = {
+  tripId: string;
+  userId: string;
+  deleterName: string;
+  tripName: string;
+  coverImageUrl: string | null;
+};
+
 /**
  * Trip Service Interface
  * Defines the contract for trip management operations
@@ -181,6 +190,7 @@ export interface ITripService {
     userId: string,
     cursor?: string,
     limit?: number,
+    query?: string,
   ): Promise<PaginatedTripsResult>;
 
   /**
@@ -203,6 +213,13 @@ export interface ITripService {
    * @returns Promise that resolves when the trip is cancelled
    */
   cancelTrip(tripId: string, userId: string): Promise<void>;
+
+  cancelTripInTransaction(
+    tripId: string,
+    userId: string,
+    executor: AppDatabaseExecutor,
+  ): Promise<TripCancellationSideEffects | null>;
+  completeTripCancellation(work: TripCancellationSideEffects | null): Promise<void>;
 
   /**
    * Adds co-organizers to a trip (to be implemented)
@@ -560,6 +577,7 @@ export class TripService implements ITripService {
     userId: string,
     cursor?: string,
     limit = 20,
+    query?: string,
   ): Promise<PaginatedTripsResult> {
     // Get all trip memberships for user
     const userMemberships = await this.db
@@ -580,12 +598,21 @@ export class TripService implements ITripService {
     }
 
     const tripIds = userMemberships.map((m) => m.tripId);
+    // Search terms are treated literally: escape LIKE metacharacters so a
+    // query such as "100% Alps" searches for the percent sign itself.
+    const escapedQuery = query?.trim().replace(/[\\%_]/g, "\\$&");
+    const searchCondition = escapedQuery
+      ? or(
+          ilike(trips.name, `%${escapedQuery}%`),
+          ilike(trips.destination, `%${escapedQuery}%`),
+        )!
+      : undefined;
 
     // Count total non-cancelled trips for pagination meta
     const [totalResult] = await this.db
       .select({ value: count() })
       .from(trips)
-      .where(and(inArray(trips.id, tripIds), eq(trips.cancelled, false)));
+      .where(and(inArray(trips.id, tripIds), eq(trips.cancelled, false), ...(searchCondition ? [searchCondition] : [])));
     const total = totalResult?.value ?? 0;
 
     // Build cursor WHERE conditions for keyset pagination
@@ -594,6 +621,7 @@ export class TripService implements ITripService {
       inArray(trips.id, tripIds),
       eq(trips.cancelled, false),
     ];
+    if (searchCondition) baseConditions.push(searchCondition);
 
     if (cursor) {
       const decoded = decodeCursorAs(cursor, tripCursorSchema);
@@ -1033,6 +1061,59 @@ export class TripService implements ITripService {
           err,
           "Failed to release trip cover image on cancellation",
         );
+      }
+    }
+  }
+
+  /** Persist cancellation inside a caller-owned transaction. Notifications
+   * and object storage cleanup are deferred until that transaction commits. */
+  async cancelTripInTransaction(
+    tripId: string,
+    userId: string,
+    executor: AppDatabaseExecutor,
+  ): Promise<TripCancellationSideEffects | null> {
+    const [deleter] = await executor
+      .select({ displayName: users.displayName })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    const [cancelledTrip] = await executor
+      .update(trips)
+      .set({ cancelled: true, updatedAt: new Date() })
+      .where(and(eq(trips.id, tripId), eq(trips.cancelled, false)))
+      .returning({ name: trips.name, coverImageUrl: trips.coverImageUrl });
+    if (!cancelledTrip) return null;
+    return {
+      tripId,
+      userId,
+      deleterName: deleter?.displayName ?? "The organizer",
+      tripName: cancelledTrip.name,
+      coverImageUrl: cancelledTrip.coverImageUrl,
+    };
+  }
+
+  async completeTripCancellation(
+    work: TripCancellationSideEffects | null,
+  ): Promise<void> {
+    if (!work) return;
+    try {
+      await this.notificationService.notifyTripMembers({
+        tripId: work.tripId,
+        type: "trip_cancelled",
+        title: "Trip deleted",
+        body: `${work.deleterName} deleted ${work.tripName}`,
+        data: { tripId: work.tripId },
+        excludeUserId: work.userId,
+        actorUserId: work.userId,
+      });
+    } catch (err) {
+      this.logger?.error(err, "Failed to notify trip members of cancellation");
+    }
+    if (work.coverImageUrl) {
+      try {
+        await this.uploadService.deleteImage(work.coverImageUrl);
+      } catch (err) {
+        this.logger?.error(err, "Failed to release trip cover image on cancellation");
       }
     }
   }

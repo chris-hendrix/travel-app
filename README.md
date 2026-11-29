@@ -47,3 +47,30 @@ Requires **Node.js 22+**, **pnpm 10+**, and **Docker** with Compose v2.
 
 - [AGENTS.md](AGENTS.md) — Project conventions, dev workflow, and constraints (read this first when contributing)
 - [DEPLOYMENT.md](DEPLOYMENT.md) — Railway topology and production deploy
+
+## Journiful MCP private pilot
+
+The API can expose Journiful as a Streamable HTTP MCP server at `/mcp`. It is
+disabled by default. In local development, set `MCP_ENABLED=true` and
+`MCP_PUBLIC_ORIGIN=http://127.0.0.1:8000` in `apps/api/.env`, then run
+`make migrate` and `make dev`. Add the local endpoint to Codex:
+
+```sh
+codex mcp add journiful-local --url http://127.0.0.1:8000/mcp
+codex mcp login journiful-local
+codex mcp list
+```
+
+OAuth opens Journiful's phone sign-in or signup flow. Use the test code
+`123456` only with local mock SMS accounts. The account must have a complete
+profile. The server provides trip, event, stay, travel, and saved-place tools;
+organizers can propose reservation imports and invitations, and cancellation
+requires approval in the Journiful browser before the MCP client applies it.
+An email or contacts connector remains in the client: send only selected,
+structured reservation fields or recipients to Journiful, never messages,
+attachments, or whole address books.
+
+Production is a separate, opt-in pilot. Keep `MCP_ENABLED=false` until the
+private pilot is explicitly approved. Configure the API's `MCP_PUBLIC_ORIGIN`
+as `https://api.journiful.app`, enroll each phone using the operator command,
+then enable MCP. See [the rollout and rollback notes](DEPLOYMENT.md#journiful-mcp-private-pilot).

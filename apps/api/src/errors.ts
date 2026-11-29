@@ -145,6 +145,11 @@ export const MemberTravelConflictError = createError(
   "This member already has live travel for that direction",
   409,
 );
+export const MemberTravelChangedError = createError(
+  "MEMBER_TRAVEL_CHANGED",
+  "This travel record changed after the review. Prepare a fresh proposal.",
+  409,
+);
 
 // Saved place errors
 // The duplicate code is the contract Task 5's routes surface: a member

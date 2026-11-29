@@ -10,7 +10,7 @@ import type {
   CreateEventInput,
   UpdateEventInput,
 } from "@journiful/shared/schemas";
-import type { AppDatabase } from "@/types/index.js";
+import type { AppDatabase, AppDatabaseExecutor } from "@/types/index.js";
 import type { IPermissionsService } from "./permissions.service.js";
 import {
   applyPlaceBlockPatch,
@@ -43,6 +43,7 @@ export interface IEventService {
     userId: string,
     tripId: string,
     data: CreateEventInput,
+    executor?: AppDatabaseExecutor,
   ): Promise<Event>;
 
   /**
@@ -131,12 +132,13 @@ export class EventService implements IEventService {
     userId: string,
     tripId: string,
     data: CreateEventInput,
+    executor: AppDatabaseExecutor = this.db,
   ): Promise<Event> {
     // Check if user can add events to this trip
-    const canAdd = await this.permissionsService.canAddEvent(userId, tripId);
+    const canAdd = await this.permissionsService.canAddEvent(userId, tripId, executor);
     if (!canAdd) {
       // Check if trip exists for better error message - select only id column
-      const tripExists = await this.db
+      const tripExists = await executor
         .select({ id: trips.id })
         .from(trips)
         .where(eq(trips.id, tripId))
@@ -161,7 +163,7 @@ export class EventService implements IEventService {
     }
 
     // Check event count limit
-    const [eventCount] = await this.db
+    const [eventCount] = await executor
       .select({ value: count() })
       .from(events)
       .where(and(eq(events.tripId, tripId), isNull(events.deletedAt)));
@@ -170,7 +172,7 @@ export class EventService implements IEventService {
     }
 
     // Create the event
-    const [event] = await this.db
+    const [event] = await executor
       .insert(events)
       .values({
         tripId,

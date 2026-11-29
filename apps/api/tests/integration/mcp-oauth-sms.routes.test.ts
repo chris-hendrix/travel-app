@@ -1,0 +1,393 @@
+import { createHash, randomBytes, randomInt } from "node:crypto";
+import { eq } from "drizzle-orm";
+import type { FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildApp } from "@/app.js";
+import { env } from "@/config/env.js";
+import {
+  invitations,
+  mcpPilotEnrollments,
+  members,
+  trips,
+  users,
+} from "@/db/schema/index.js";
+import { registerMcpOAuth } from "@/mcp/oauth.js";
+import { registerMcpOAuthInteraction } from "@/mcp/oauth-interaction.js";
+import { generateUniquePhone } from "../test-utils.js";
+
+const issuer = "https://api.mcp.test";
+const redirectUri = "http://127.0.0.1:41234/callback";
+const smsCode = "246810";
+
+describe("Journiful MCP SMS account linking", () => {
+  let app: FastifyInstance;
+  let phoneNumber: string;
+  let clientId: string;
+  let checkCode: ReturnType<
+    typeof vi.spyOn<FastifyInstance["verificationService"], "checkCode">
+  >;
+  const headers = {
+    host: "api.mcp.test",
+    "x-forwarded-proto": "https",
+    "x-forwarded-for": "",
+  };
+  const cookies = new Map<string, string>();
+
+  async function request(
+    method: "GET" | "POST",
+    url: string,
+    form?: Record<string, string>,
+    origin = issuer,
+  ) {
+    const urlPath = new URL(url, issuer);
+    expect(urlPath.origin).toBe(issuer);
+    const response = await app.inject({
+      method,
+      url: urlPath.pathname + urlPath.search,
+      headers: {
+        ...headers,
+        cookie: [...cookies.values()].join("; "),
+        ...(form && {
+          "content-type": "application/x-www-form-urlencoded",
+          origin,
+        }),
+      },
+      ...(form && { payload: new URLSearchParams(form).toString() }),
+    });
+    for (const cookie of response.cookies) {
+      cookies.set(cookie.name, `${cookie.name}=${cookie.value}`);
+    }
+    return response;
+  }
+
+  async function start() {
+    const verifier = randomBytes(32).toString("base64url");
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const query = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: "code",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      resource: `${issuer}/mcp`,
+      scope: "journiful:read journiful:write",
+      state: "agent-callback-state",
+    });
+    const entry = await request("GET", `/mcp/oauth/authorize?${query}`);
+    expect(entry.statusCode).toBe(303);
+    const interaction = String(entry.headers.location);
+    const page = await request("GET", interaction);
+    expect(page.statusCode).toBe(200);
+    expect(page.body).toContain("Send code");
+    const csrf = /name="csrf" value="([^"]+)"/.exec(page.body)?.[1];
+    expect(csrf).toBeTruthy();
+    return { interaction, csrf: csrf!, verifier };
+  }
+
+  async function enroll() {
+    await app.db.insert(mcpPilotEnrollments).values({ phoneNumber });
+  }
+
+  async function setupInvitation() {
+    const organizer = await app.authService.getOrCreateUser(
+      generateUniquePhone(),
+    );
+    const [trip] = await app.db
+      .insert(trips)
+      .values({
+        createdBy: organizer.id,
+        name: "SMS pilot trip",
+        destination: "Lisbon",
+        preferredTimezone: "Europe/Lisbon",
+      })
+      .returning({ id: trips.id });
+    await app.db.insert(invitations).values({
+      tripId: trip!.id,
+      inviterId: organizer.id,
+      inviteePhone: phoneNumber,
+    });
+    return trip!.id;
+  }
+
+  async function complete(
+    interaction: string,
+    csrf: string,
+    action: "approve" | "decline",
+  ) {
+    const decision = await request("POST", `${interaction}/${action}`, {
+      csrf,
+    });
+    expect(decision.statusCode).toBe(303);
+    const resume = await request("GET", String(decision.headers.location));
+    expect(resume.statusCode).toBe(303);
+    const redirect = new URL(String(resume.headers.location));
+    expect(redirect.origin + redirect.pathname).toBe(redirectUri);
+    expect(redirect.searchParams.get("state")).toBe("agent-callback-state");
+    return redirect;
+  }
+
+  beforeEach(async () => {
+    cookies.clear();
+    phoneNumber = generateUniquePhone();
+    headers["x-forwarded-for"] = `192.0.2.${randomInt(1, 255)}`;
+    env.TRUST_PROXY = true;
+    app = await buildApp({
+      fastify: { logger: false },
+      disableUnderPressure: true,
+    });
+    const oauth = await registerMcpOAuth(app, {
+      issuer,
+      production: true,
+      cookieKeys: [randomBytes(48).toString("base64url")],
+    });
+    await registerMcpOAuthInteraction(app, oauth);
+    vi.spyOn(app.verificationService, "sendCode").mockResolvedValue();
+    checkCode = vi
+      .spyOn(app.verificationService, "checkCode")
+      .mockImplementation(async (_phone, code) => code === smsCode);
+    const client = await app.inject({
+      method: "POST",
+      url: "/mcp/oauth/register",
+      headers,
+      payload: {
+        client_name: "Test Codex",
+        redirect_uris: [redirectUri],
+        grant_types: ["authorization_code", "refresh_token"],
+        token_endpoint_auth_method: "none",
+        response_types: ["code"],
+      },
+    });
+    expect(client.statusCode).toBe(201);
+    clientId = client.json().client_id;
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await app.close();
+  });
+
+  it("links an existing enrolled account only after an explicit decision", async () => {
+    await enroll();
+    const user = await app.authService.getOrCreateUser(phoneNumber);
+    await app.authService.updateProfile(user.id, {
+      displayName: "Existing Traveler",
+    });
+    const { interaction, csrf, verifier } = await start();
+    expect(
+      (
+        await request("POST", `${interaction}/sms`, {
+          csrf,
+          phoneNumber,
+          smsConsent: "on",
+        })
+      ).statusCode,
+    ).toBe(303);
+    const attempted = await request("POST", `${interaction}/approve`, { csrf });
+    expect(attempted.statusCode).toBe(400);
+    expect(
+      (
+        await request("POST", `${interaction}/verify`, {
+          csrf,
+          code: smsCode,
+        })
+      ).statusCode,
+    ).toBe(303);
+    const page = await request("GET", interaction);
+    expect(page.body).toContain("Existing Traveler");
+    expect(page.headers["cache-control"]).toBe("no-store");
+    const redirect = await complete(interaction, csrf, "approve");
+    const grant = await request("POST", "/mcp/oauth/token", {
+      grant_type: "authorization_code",
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      code_verifier: verifier,
+      code: redirect.searchParams.get("code")!,
+      resource: `${issuer}/mcp`,
+    });
+    expect(grant.statusCode).toBe(200);
+    expect(grant.json().access_token).toBeTypeOf("string");
+    expect(cookies.has("auth_token")).toBe(false);
+    const [row] = await app.db
+      .select()
+      .from(mcpPilotEnrollments)
+      .where(eq(mcpPilotEnrollments.phoneNumber, phoneNumber));
+    expect(row?.userId).toBe(user.id);
+  });
+
+  it("resumes browser signup, processes a pending invitation, and supports declining OAuth consent", async () => {
+    const tripId = await setupInvitation();
+    await enroll();
+    const { interaction, csrf } = await start();
+    await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber,
+      smsConsent: "on",
+    });
+    expect((await request("GET", interaction)).body).toContain(
+      "Verification code",
+    );
+    const invalid = await request("POST", `${interaction}/verify`, {
+      csrf,
+      code: "000000",
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.body).toContain("Invalid or expired verification code");
+    expect(
+      (
+        await request("POST", `${interaction}/verify`, {
+          csrf,
+          code: smsCode,
+        })
+      ).statusCode,
+    ).toBe(303);
+    expect((await request("GET", interaction)).body).toContain("Display name");
+    const switchedOrigin = await request(
+      "POST",
+      `${interaction}/profile`,
+      {
+        csrf,
+        displayName: "New Traveler",
+      },
+      "https://different.test",
+    );
+    expect(switchedOrigin.statusCode).toBe(403);
+    expect(
+      (
+        await request("POST", `${interaction}/profile`, {
+          csrf,
+          displayName: "New Traveler",
+        })
+      ).statusCode,
+    ).toBe(303);
+    expect((await request("GET", interaction)).body).toContain("New Traveler");
+    const redirect = await complete(interaction, csrf, "decline");
+    expect(redirect.searchParams.get("error")).toBe("access_denied");
+    expect(redirect.searchParams.get("code")).toBeNull();
+    const [user] = await app.db
+      .select()
+      .from(users)
+      .where(eq(users.phoneNumber, phoneNumber));
+    expect(user?.displayName).toBe("New Traveler");
+    expect(user?.smsConsentAt).toBeInstanceOf(Date);
+    const [member] = await app.db
+      .select()
+      .from(members)
+      .where(eq(members.tripId, tripId));
+    expect(member?.userId).toBe(user?.id);
+    expect(member?.status).toBe("going");
+  });
+
+  it("verifies an unenrolled production phone without creating an account or processing its invite", async () => {
+    const tripId = await setupInvitation();
+    const { interaction, csrf } = await start();
+    await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber,
+      smsConsent: "on",
+    });
+    const denied = await request("POST", `${interaction}/verify`, {
+      csrf,
+      code: smsCode,
+    });
+    expect(checkCode).toHaveBeenCalledWith(phoneNumber, smsCode);
+    expect(denied.statusCode).toBe(403);
+    expect(denied.body).toContain("private pilot");
+    expect(
+      await app.db
+        .select()
+        .from(users)
+        .where(eq(users.phoneNumber, phoneNumber)),
+    ).toEqual([]);
+    const [invitation] = await app.db
+      .select()
+      .from(invitations)
+      .where(eq(invitations.tripId, tripId));
+    expect(invitation?.status).toBe("pending");
+    expect(
+      (await request("POST", `${interaction}/approve`, { csrf })).statusCode,
+    ).toBe(400);
+  });
+
+  it("denies an App Review number before SMS even if it was enrolled", async () => {
+    const reviewPhones = app.config.REVIEW_PHONES;
+    app.config.REVIEW_PHONES = [...reviewPhones, phoneNumber];
+    try {
+      await enroll();
+      const { interaction, csrf } = await start();
+      const denied = await request("POST", `${interaction}/sms`, {
+        csrf,
+        phoneNumber,
+        smsConsent: "on",
+      });
+      expect(denied.statusCode).toBe(403);
+      expect(app.verificationService.sendCode).not.toHaveBeenCalled();
+      expect(
+        (
+          await request("POST", `${interaction}/verify`, {
+            csrf,
+            code: "123456",
+          })
+        ).statusCode,
+      ).toBe(400);
+      expect(checkCode).not.toHaveBeenCalled();
+    } finally {
+      app.config.REVIEW_PHONES = reviewPhones;
+    }
+  });
+
+  it("shares the REST SMS budget for the normalized phone", async () => {
+    const { interaction, csrf } = await start();
+    const formattedPhone = `${phoneNumber.slice(0, 5)}-${phoneNumber.slice(5)}`;
+    for (let index = 0; index < 4; index++) {
+      const sent = await app.inject({
+        method: "POST",
+        url: "/api/auth/request-code",
+        payload: { phoneNumber: formattedPhone, smsConsent: true },
+      });
+      expect(sent.statusCode).toBe(200);
+    }
+    expect(
+      (
+        await request("POST", `${interaction}/sms`, {
+          csrf,
+          phoneNumber,
+          smsConsent: "on",
+        })
+      ).statusCode,
+    ).toBe(303);
+    const limit = await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber,
+      smsConsent: "on",
+    });
+    expect(limit.statusCode).toBe(429);
+  });
+
+  it("shares the REST account lockout for the normalized phone", async () => {
+    const { interaction, csrf } = await start();
+    const formattedPhone = `${phoneNumber.slice(0, 5)}-${phoneNumber.slice(5)}`;
+    await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber,
+      smsConsent: "on",
+    });
+    for (let index = 0; index < 4; index++) {
+      const invalid = await app.inject({
+        method: "POST",
+        url: "/api/auth/verify-code",
+        payload: {
+          phoneNumber: formattedPhone,
+          code: "000000",
+          smsConsent: true,
+        },
+      });
+      expect(invalid.statusCode).toBe(400);
+    }
+    const locked = await request("POST", `${interaction}/verify`, {
+      csrf,
+      code: "000000",
+    });
+    expect(locked.statusCode).toBe(429);
+    expect(locked.headers["retry-after"]).toBe("900");
+  });
+});

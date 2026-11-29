@@ -435,6 +435,27 @@
       "when": 1794023835219,
       "tag": "0061_lumpy_blue_blade",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1795881556394,
+      "tag": "0062_mcp_oauth",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1795912493261,
+      "tag": "0063_chilly_multiple_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1795913014173,
+      "tag": "0064_goofy_calypso",
+      "breakpoints": true
     }
   ]
 }

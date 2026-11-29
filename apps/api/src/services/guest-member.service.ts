@@ -4,7 +4,7 @@ import {
   invitations,
 } from "@/db/schema/index.js";
 import { eq, and, count, ne, inArray } from "drizzle-orm";
-import type { AppDatabase } from "@/types/index.js";
+import type { AppDatabase, AppTransaction } from "@/types/index.js";
 import type { IPermissionsService } from "./permissions.service.js";
 import type {
   CreateGuestInput,
@@ -27,10 +27,7 @@ import {
 export const MAX_TRIP_MEMBERS = 25;
 
 /** Executor supporting SELECT ... FOR UPDATE + UPDATEs + savepoint tx (db or caller tx). */
-type ClaimExecutor = Pick<
-  AppDatabase,
-  "select" | "update" | "transaction"
->;
+type ClaimExecutor = Pick<AppTransaction, "select" | "update" | "transaction">;
 
 export interface ClaimGuestMemberInput {
   tripId: string;

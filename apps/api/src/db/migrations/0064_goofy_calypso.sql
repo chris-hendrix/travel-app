@@ -1,0 +1,2 @@
+ALTER TABLE "mcp_write_proposals" DROP CONSTRAINT "mcp_write_proposals_status_check";--> statement-breakpoint
+ALTER TABLE "mcp_write_proposals" ADD CONSTRAINT "mcp_write_proposals_status_check" CHECK ("mcp_write_proposals"."status" IN ('pending', 'approved', 'declined', 'applying', 'completed', 'expired'));
