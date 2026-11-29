@@ -86,6 +86,7 @@ import { env } from "./config/env.js";
 import { mcpOAuthOptions, registerMcpOAuth } from "./mcp/oauth.js";
 import { registerMcpOAuthInteraction } from "./mcp/oauth-interaction.js";
 import { registerMcpServer } from "./mcp/server.js";
+import { registerMcpApprovalRoutes } from "./mcp/approvals.js";
 
 // Import types to ensure module augmentations are loaded
 import "./types/index.js";
@@ -149,7 +150,7 @@ export async function buildApp(
     ],
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Journiful-Approval"],
     exposedHeaders: ["X-Total-Count"],
     maxAge: 86400, // 24 hours
   });
@@ -319,6 +320,7 @@ export async function buildApp(
   await app.register(locationRoutes, { prefix: "/api/locations" });
 
   if (app.config.MCP_ENABLED) {
+    await registerMcpApprovalRoutes(app);
     const oauth = registerMcpOAuth(app, mcpOAuthOptions(app.config));
     await registerMcpOAuthInteraction(app, oauth);
     await registerMcpServer(app, oauth);

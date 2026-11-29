@@ -641,6 +641,7 @@ export async function registerMcpOAuthInteraction(
             accountId: user.id,
             clientId: String(interaction.params.client_id),
           });
+          grant.addOIDCScope(String(interaction.params.scope));
           grant.addResourceScope(
             oauth.resource,
             String(interaction.params.scope),

@@ -5,6 +5,10 @@ import { z } from "zod";
 import { withoutQueryParameters } from "@/plugins/query-logger.js";
 import { McpToolRegistry } from "./tool-registry.js";
 import { registerTripTools } from "./trip-tools.js";
+import { registerItineraryTools } from "./itinerary-tools.js";
+import { registerPlaceTools } from "./place-tools.js";
+import { registerTravelTools } from "./travel-tools.js";
+import { registerProposalTools } from "./proposal-tools.js";
 
 interface McpOAuthVerifier {
   resource: string | URL;
@@ -122,6 +126,10 @@ export async function registerMcpServer(
           data: { displayName: principal.displayName },
         }));
         registerTripTools(registry);
+        registerItineraryTools(registry);
+        registerPlaceTools(registry);
+        registerTravelTools(registry);
+        registerProposalTools(registry);
         registerTools?.(registry);
 
         const requiredScope = registry.missingScopeForRequest(request.body);

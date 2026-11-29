@@ -11,6 +11,7 @@ import { phoneError, toE164 } from "@/lib/phone";
 import { useLeaveFlow } from "@/hooks/useLeaveFlow";
 import { isDemoIdentity, useAuth } from "@/lib/authStore";
 import { Column } from "@/components/ui/Column";
+import { afterSignInDestination } from "@/lib/mcp-approval";
 
 /**
  * The way in: a phone number, and the consent that permits the text.
@@ -70,7 +71,7 @@ export default function Login() {
   // arrives as: a sign-in form is not a thing to show somebody who is in.
   // The demo fixture is viewer identity, not a session, so it stays on
   // the form — the stranger's page — rather than bouncing to `/trips`.
-  if (user && !isDemoIdentity(user)) return <Redirect href="/trips" />;
+  if (user && !isDemoIdentity(user)) return <Redirect href={afterSignInDestination("/trips")} />;
 
   return (
     <Screen>

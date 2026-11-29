@@ -27,6 +27,7 @@ import type { IPermissionsService } from "./permissions.service.js";
 import {
   MemberTravelNotFoundError,
   MemberTravelConflictError,
+  MemberTravelChangedError,
   MemberNotFoundError,
   PermissionDeniedError,
   TripNotFoundError,
@@ -143,6 +144,7 @@ export interface IMemberTravelService {
     userId: string,
     memberTravelId: string,
     data: UpdateMemberTravelInput,
+    expectedUpdatedAt?: Date,
   ): Promise<MemberTravel>;
 
   /**
@@ -536,6 +538,7 @@ export class MemberTravelService implements IMemberTravelService {
     userId: string,
     memberTravelId: string,
     data: UpdateMemberTravelInput,
+    expectedUpdatedAt?: Date,
   ): Promise<MemberTravel> {
     // Load member travel to get tripId and memberId for lock check and permission check
     const [travelRecord] = await this.db
@@ -543,6 +546,7 @@ export class MemberTravelService implements IMemberTravelService {
         id: memberTravel.id,
         tripId: memberTravel.tripId,
         memberId: memberTravel.memberId,
+        updatedAt: memberTravel.updatedAt,
       })
       .from(memberTravel)
       .where(
@@ -555,6 +559,10 @@ export class MemberTravelService implements IMemberTravelService {
 
     if (!travelRecord) {
       throw new MemberTravelNotFoundError();
+    }
+
+    if (expectedUpdatedAt && travelRecord.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+      throw new MemberTravelChangedError();
     }
 
     const canEdit = await this.permissionsService.canEditMemberTravelWithData(userId, {
@@ -595,11 +603,14 @@ export class MemberTravelService implements IMemberTravelService {
     const result = await this.db
       .update(memberTravel)
       .set(updateData)
-      .where(eq(memberTravel.id, memberTravelId))
+      .where(expectedUpdatedAt
+        ? and(eq(memberTravel.id, memberTravelId), eq(memberTravel.updatedAt, expectedUpdatedAt), isNull(memberTravel.deletedAt))
+        : eq(memberTravel.id, memberTravelId))
       .returning();
 
     const updatedTravel = result[0];
     if (!updatedTravel) {
+      if (expectedUpdatedAt) throw new MemberTravelChangedError();
       throw new MemberTravelNotFoundError();
     }
 

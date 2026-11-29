@@ -2204,6 +2204,9 @@ describe("invitation.service", () => {
             },
           }),
         ]),
+        expect.objectContaining({
+          db: expect.objectContaining({ executeSql: expect.any(Function) }),
+        }),
       );
 
       // Inline SMS should NOT be called
@@ -2444,6 +2447,9 @@ describe("invitation.service", () => {
             },
           }),
         ]),
+        expect.objectContaining({
+          db: expect.objectContaining({ executeSql: expect.any(Function) }),
+        }),
       );
     });
 

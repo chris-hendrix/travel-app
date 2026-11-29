@@ -12,6 +12,7 @@ import { formatPhoneForDisplay } from "@/lib/phone";
 import { joinFacts } from "@/lib/wording";
 import { Column } from "@/components/ui/Column";
 import { POP_FILL, initialsHue } from "@/lib/eventColors";
+import { afterSignInDestination } from "@/lib/mcp-approval";
 
 /**
  * The third screen, and the only thing the API insists on before the app
@@ -63,13 +64,13 @@ export default function CompleteProfile() {
     setBusy(true);
     try {
       await completeProfile(trimmed);
-      router.replace("/trips");
+      router.replace(afterSignInDestination("/trips"));
     } finally {
       setBusy(false);
     }
   }
 
-  if (sessionUser?.profileComplete) return <Redirect href="/trips" />;
+  if (sessionUser?.profileComplete) return <Redirect href={afterSignInDestination("/trips")} />;
   if (!sessionUser) return <Redirect href="/" />;
 
   return (

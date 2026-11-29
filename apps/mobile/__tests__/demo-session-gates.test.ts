@@ -81,9 +81,7 @@ describe("every real session redirect ignores the demo identity", () => {
   it("login keeps a genuine session off the form but not the fixture", () => {
     const login = source("app/login.tsx");
     expect(login).toContain("isDemoIdentity");
-    expect(login).toMatch(
-      /if \(user && !isDemoIdentity\(user\)\) return <Redirect href="\/trips" \/>;/,
-    );
+    expect(login).toContain('if (user && !isDemoIdentity(user)) return <Redirect href={afterSignInDestination("/trips")} />;');
   });
 
   it("verify moves a genuine session past the code screen but not the fixture", () => {
@@ -95,7 +93,7 @@ describe("every real session redirect ignores the demo identity", () => {
     expect(verify).toContain('if (sessionUser?.profileComplete)');
     expect(verify).toContain('if (sessionUser) return <Redirect href=');
     // The genuine-session destinations are untouched.
-    expect(verify).toContain('<Redirect href="/trips" />');
+    expect(verify).toContain('afterSignInDestination("/trips")');
     expect(verify).toContain('<Redirect href="/complete-profile" />');
   });
 
@@ -103,7 +101,7 @@ describe("every real session redirect ignores the demo identity", () => {
     const complete = source("app/complete-profile.tsx");
     expect(complete).toContain("isDemoIdentity");
     expect(complete).toContain("const sessionUser = isDemoIdentity(user)");
-    expect(complete).toContain('<Redirect href="/trips" />');
+    expect(complete).toContain('afterSignInDestination("/trips")');
     expect(complete).toContain('<Redirect href="/" />');
   });
 });

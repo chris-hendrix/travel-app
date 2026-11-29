@@ -36,6 +36,7 @@ async function fixture(issuer: string, accountId: string) {
         accountId,
         clientId: String(details.params.client_id),
       });
+      grant.addOIDCScope(scopes);
       grant.addResourceScope(oauth.resource, scopes);
       const grantId = await grant.save();
       reply.hijack();
@@ -60,7 +61,11 @@ async function fixture(issuer: string, accountId: string) {
   };
 }
 
-async function register(instance: OAuthFixture, redirectUri = redirect) {
+async function register(
+  instance: OAuthFixture,
+  redirectUri = redirect,
+  clientScope?: string,
+) {
   const response = await instance.inject({
     method: "POST",
     url: "/mcp/oauth/register",
@@ -69,6 +74,7 @@ async function register(instance: OAuthFixture, redirectUri = redirect) {
       token_endpoint_auth_method: "none",
       grant_types: ["authorization_code", "refresh_token"],
       redirect_uris: [redirectUri],
+      ...(clientScope ? { scope: clientScope } : {}),
     },
   });
   return response;
@@ -229,6 +235,12 @@ describe("Journiful MCP OAuth", () => {
       clientId: attempt.clientId,
       scopes: ["journiful:read", "journiful:write"],
     });
+  });
+
+  it("accepts the resource scopes MCP clients include in dynamic registration", async () => {
+    const registered = await register(local, redirect, scopes);
+    expect(registered.statusCode, registered.body).toBe(201);
+    expect(registered.json()).toMatchObject({ scope: scopes });
   });
 
   it("rejects invalid redirects and does not send an authorization response to a mismatched path", async () => {

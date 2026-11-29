@@ -190,7 +190,10 @@ export function registerMcpOAuth(
       );
     },
     responseTypes: ["code"],
-    scopes: [],
+    // MCP clients include the requested resource scopes in their dynamic
+    // client metadata. Advertise them to oidc-provider so registration accepts
+    // the same allowlisted scopes the resource indicator validates at grant time.
+    scopes: [...scopes],
     // The provider requires a signing key even for this OAuth-only mount. No
     // ID token scope or JWKS route is exposed, and MCP tokens remain opaque.
     jwks: {
