@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
+import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../helpers.js";
 import { db } from "@/config/database.js";
@@ -13,6 +14,7 @@ import {
 } from "@/db/schema/index.js";
 import { and, eq } from "drizzle-orm";
 import { generateUniquePhone } from "../test-utils.js";
+import { incrementRateLimitCounter } from "@/db/rate-limit-counter.js";
 
 describe("Invitation Routes", () => {
   let app: FastifyInstance;
@@ -24,6 +26,27 @@ describe("Invitation Routes", () => {
   });
 
   describe("POST /api/trips/:tripId/invitations", () => {
+    it("returns a stable 429 and creates no invitation when the shared recipient budget is exhausted", async () => {
+      app = await buildApp();
+      const [organizer] = await db.insert(users).values({ phoneNumber: generateUniquePhone(), displayName: "Organizer", timezone: "UTC" }).returning();
+      const [trip] = await db.insert(trips).values({ name: "Budget trip", destination: "Paris", preferredTimezone: "Europe/Paris", createdBy: organizer!.id }).returning();
+      await db.insert(members).values({ tripId: trip!.id, userId: organizer!.id, status: "going", isOrganizer: true });
+      const token = app.jwt.sign({ sub: organizer!.id, name: organizer!.displayName });
+      const phoneNumber = generateUniquePhone();
+      const key = `invitation:recipient:${createHash("sha256").update(phoneNumber).digest("hex")}`;
+      for (let i = 0; i < 3; i++) await incrementRateLimitCounter(db, key, 24 * 60 * 60 * 1000);
+
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/trips/${trip!.id}/invitations`,
+        cookies: { auth_token: token },
+        payload: { phoneNumbers: [phoneNumber] },
+      });
+      expect(response.statusCode).toBe(429);
+      expect(response.json().error.code).toBe("INVITATION_RATE_LIMIT_EXCEEDED");
+      expect(await db.select().from(invitations).where(and(eq(invitations.tripId, trip!.id), eq(invitations.inviteePhone, phoneNumber)))).toHaveLength(0);
+    });
+
     it("should create invitations and return 201", async () => {
       app = await buildApp();
 

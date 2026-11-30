@@ -24,6 +24,7 @@ import {
 import { formatPhoneForDisplay } from "@/lib/phone";
 import { appleCalendarUrl, googleCalendarUrl } from "@/lib/calendarLinks";
 import { disableCalendar, enableCalendar, regenerateCalendar } from "@/lib/queries/calendar";
+import { disconnectMcp } from "@/lib/queries/profile";
 import { useProfile } from "@/lib/profileStore";
 import { toErrorCopy } from "@/lib/queries/errors";
 import { LEGAL_ROWS } from "@/lib/legal";
@@ -177,6 +178,10 @@ function ProfileForm({ profile }: { profile: Profile }) {
   const [armedDelete, setArmedDelete] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deleteFailure, setDeleteFailure] = useState<string | null>(null);
+  const [confirmMcpDisconnect, setConfirmMcpDisconnect] = useState(false);
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpFeedback, setMcpFeedback] = useState<string | null>(null);
+  const [mcpFailure, setMcpFailure] = useState<string | null>(null);
   const errors = submitted ? validateProfile(draft) : {};
 
   /**
@@ -338,6 +343,27 @@ function ProfileForm({ profile }: { profile: Profile }) {
       );
     } finally {
       setDeletingAccount(false);
+    }
+  }
+
+  async function revokeMcp() {
+    setMcpBusy(true);
+    setMcpFailure(null);
+    setMcpFeedback(null);
+    try {
+      await disconnectMcp();
+      setConfirmMcpDisconnect(false);
+      setMcpFeedback("MCP access disconnected. Connect Journiful again in your MCP client to reconnect.");
+    } catch (caught) {
+      const copy = toErrorCopy(caught);
+      setConfirmMcpDisconnect(false);
+      setMcpFailure(
+        copy.offline
+          ? "You're offline. Check your connection and try again."
+          : (copy.message ?? "Couldn't disconnect MCP access."),
+      );
+    } finally {
+      setMcpBusy(false);
     }
   }
 
@@ -707,6 +733,36 @@ function ProfileForm({ profile }: { profile: Profile }) {
           someone came here to change their name in. */}
       <RuledBlock>
         <View className="gap-3">
+          {!impersonating ? (
+            <>
+              <Text className="font-body text-sm text-ink">
+                Connected MCP clients can read your trip details and make changes your role allows. Sensitive actions ask you to review them in Journiful before they happen. Disconnecting removes client access and clears outstanding approvals. Changes already made stay on your trips.
+              </Text>
+              <Button
+                title={mcpBusy ? "Disconnecting MCP" : confirmMcpDisconnect ? "Confirm disconnect" : "Disconnect MCP access"}
+                variant={confirmMcpDisconnect ? "danger" : "secondary"}
+                disabled={mcpBusy}
+                onPress={() => {
+                  if (confirmMcpDisconnect) void revokeMcp();
+                  else {
+                    setConfirmMcpDisconnect(true);
+                    setMcpFailure(null);
+                    setMcpFeedback(null);
+                  }
+                }}
+              />
+              {confirmMcpDisconnect ? (
+                <View className="gap-2">
+                  <Text className="font-body text-sm text-ink">
+                    You will need to reconnect your MCP client before it can access Journiful again. Continue?
+                  </Text>
+                  <QuietAction label="Cancel" onPress={() => setConfirmMcpDisconnect(false)} />
+                </View>
+              ) : null}
+              {mcpFeedback ? <Text className="font-body text-sm text-ink">{mcpFeedback}</Text> : null}
+              {mcpFailure ? <InlineError message={mcpFailure} /> : null}
+            </>
+          ) : null}
           <Button
             title="Sign out"
             variant="secondary"

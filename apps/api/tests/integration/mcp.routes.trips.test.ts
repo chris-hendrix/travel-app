@@ -152,6 +152,27 @@ describe("MCP trip tools", () => {
     expect((await app.db.query.trips.findFirst({ where: eq(trips.id, dated.id) }))?.endDate).toBe("2031-02-05");
   });
 
+  it("lets a newly signed-up account start with its own data and enforces read and write scopes", async () => {
+    const fresh = await createMcpTestAccount(app);
+    const empty = await callMcpTool(app, fresh.token, "list_trips");
+    expect(empty.json<ToolResponse<{ trips: unknown[] }>>().result.structuredContent.trips).toEqual([]);
+
+    const created = await callMcpTool(app, fresh.token, "create_trip", {
+      ...exampleTrip,
+      name: `Fresh account ${fresh.user.id}`,
+    });
+    expect(created.json<ToolResponse<{ trip: { id: string } }>>().result.structuredContent.trip.id).toEqual(expect.any(String));
+
+    const readOnly = await createMcpTestAccount(app, "journiful:read");
+    const deniedWrite = await callMcpTool(app, readOnly.token, "create_trip", {
+      ...exampleTrip,
+      name: `Read only ${readOnly.user.id}`,
+    });
+    expect(deniedWrite.statusCode).toBe(403);
+    expect(deniedWrite.headers["www-authenticate"]).toContain('scope="journiful:write"');
+    expect(deniedWrite.body).not.toContain(`Read only ${readOnly.user.id}`);
+  });
+
   it("rejects embedded organizer grants and invalid dates on create", async () => {
     const name = `Invalid MCP trip ${organizer.user.id}`;
     for (const input of [

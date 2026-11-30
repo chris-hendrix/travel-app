@@ -1,10 +1,11 @@
 import type { FastifyInstance } from "fastify";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { env } from "@/config/env.js";
-import { invitations, members, mcpWriteProposals, trips, userBlocks } from "@/db/schema/index.js";
+import { invitations, members, mcpWriteProposals, rateLimitEntries, trips, userBlocks } from "@/db/schema/index.js";
 import { InvitationService } from "@/services/invitation.service.js";
+import { incrementRateLimitCounter } from "@/db/rate-limit-counter.js";
 import { buildTestApp } from "../helpers.js";
 import { callMcpTool, createMcpTestAccount, MCP_TEST_ORIGIN } from "../mcp-helpers.js";
 import { generateUniquePhone } from "../test-utils.js";
@@ -120,6 +121,10 @@ describe("MCP itinerary, travel, and place tools", () => {
     expect(travel.json<ToolResponse>().result.isError).toBeUndefined();
     expect((await callMcpTool(app, member.token, "list_trip_travel", { tripId: trip.id })).json<ToolResponse>().result.structuredContent.travel).toHaveLength(1);
     expect((await callMcpTool(app, outsider.token, "get_trip_travel", { travelId })).json<ToolResponse>().result.isError).toBe(true);
+    const [otherMember] = await app.db.insert(members).values({ tripId: trip.id, userId: outsider.user.id, status: "going" }).returning({ id: members.id });
+    expect((await callMcpTool(app, outsider.token, "update_trip_travel", { travelId, changes: { arrivalLocation: "Not theirs" } })).json<ToolResponse>().result.isError).toBe(true);
+    expect((await app.memberTravelService.getMemberTravel(travelId))?.arrivalLocation).toBe("LIS");
+    expect((await callMcpTool(app, outsider.token, "delete_trip_travel", { travelId })).json<ToolResponse>().result.isError).toBe(true);
     const duplicate = await callMcpTool(app, member.token, "create_trip_travel", { tripId: trip.id, travel: { travelType: "arrival", arrivalTime: "2032-05-04T18:00:00.000Z" } });
     expect(duplicate.json<ToolResponse>().result.structuredContent.error.code).toBe("TRAVEL_ALREADY_EXISTS");
     expect((await callMcpTool(app, member.token, "update_trip_travel", { travelId, changes: { arrivalLocation: "T1" } })).json<ToolResponse>().result.isError).toBeUndefined();
@@ -131,8 +136,34 @@ describe("MCP itinerary, travel, and place tools", () => {
     expect((await callMcpTool(app, member.token, "pin_trip_place", { placeId, pinned: true })).json<ToolResponse>().result.isError).toBe(true);
     expect((await callMcpTool(app, organizer.token, "pin_trip_place", { placeId, pinned: true })).json<ToolResponse>().result.structuredContent.place.pinnedAt).toBeTruthy();
     expect((await callMcpTool(app, member.token, "update_trip_place", { placeId, changes: { notes: "Try the pastries" } })).json<ToolResponse>().result.structuredContent.place).toMatchObject({ notes: "Try the pastries", placeType: "food_and_drink" });
+    await app.db.delete(members).where(eq(members.id, otherMember!.id));
     expect((await callMcpTool(app, outsider.token, "list_trip_places", { tripId: trip.id })).json<ToolResponse>().result.isError).toBe(true);
     expect((await callMcpTool(app, member.token, "delete_trip_place", { placeId })).json<ToolResponse>().result.isError).toBeUndefined();
+  });
+
+  it("uses current app trip roles for reads, writes, and already approved proposals", async () => {
+    const trip = await seedTrip();
+    const membership = await app.db.query.members.findFirst({ where: and(eq(members.tripId, trip.id), eq(members.userId, member.user.id)) });
+    const memberBeforePromotion = await callMcpTool(app, member.token, "update_trip", { tripId: trip.id, name: "Member edit" });
+    expect(memberBeforePromotion.json<ToolResponse>().result.structuredContent.error.code).toBe("PERMISSION_DENIED");
+
+    await app.db.update(members).set({ isOrganizer: true }).where(eq(members.id, membership!.id));
+    expect((await callMcpTool(app, member.token, "get_trip", { tripId: trip.id })).json<ToolResponse>().result.structuredContent.isOrganizer).toBe(true);
+    const promotedWrite = await callMcpTool(app, member.token, "update_trip", { tripId: trip.id, name: "Promoted organizer" });
+    expect(promotedWrite.json<ToolResponse>().result.structuredContent.trip.name).toBe("Promoted organizer");
+
+    const cancelPreview = await callMcpTool(app, member.token, "propose_trip_cancellation", { tripId: trip.id });
+    const proposalId = cancelPreview.json<ToolResponse>().result.structuredContent.proposal.id as string;
+    const session = app.jwt.sign({ sub: member.user.id });
+    await app.inject({ method: "POST", url: `/api/mcp/approvals/${proposalId}/decision`, headers: { authorization: `Bearer ${session}`, origin: frontend, "x-journiful-approval": "1" }, payload: { decision: "approve" } });
+
+    await app.db.update(members).set({ isOrganizer: false }).where(eq(members.id, membership!.id));
+    expect((await callMcpTool(app, member.token, "get_trip", { tripId: trip.id })).json<ToolResponse>().result.structuredContent.isOrganizer).toBe(false);
+    const demotedWrite = await callMcpTool(app, member.token, "update_trip", { tripId: trip.id, name: "Demoted edit" });
+    expect(demotedWrite.json<ToolResponse>().result.structuredContent.error.code).toBe("PERMISSION_DENIED");
+    const demotedApproval = await callMcpTool(app, member.token, "apply_mcp_approval", { proposalId });
+    expect(demotedApproval.json<ToolResponse>().result.structuredContent.error.code).toBe("PERMISSION_DENIED");
+    expect((await app.db.query.trips.findFirst({ where: eq(trips.id, trip.id) }))?.cancelled).toBe(false);
   });
 
   it("lets only active-trip organizers resolve travelers without exposing contact details", async () => {
@@ -239,6 +270,8 @@ describe("MCP itinerary, travel, and place tools", () => {
     });
     const inviteId = invite.json<ToolResponse>().result.structuredContent.proposal.id as string;
     expect(invite.json<ToolResponse>().result.isError).toBeUndefined();
+    expect(await app.db.query.invitations.findFirst({ where: and(eq(invitations.tripId, trip.id), eq(invitations.inviteePhone, outsider.user.phoneNumber)) })).toBeUndefined();
+    const invitationDispatch = vi.spyOn(app.invitationService, "createInvitations");
     const invitePreview = await app.inject({ method: "GET", url: `/api/mcp/approvals/${inviteId}`, headers: { authorization: `Bearer ${app.jwt.sign({ sub: organizer.user.id })}` } });
     expect(invitePreview.json().proposal.details.phoneNumbers).toEqual([`•••${outsider.user.phoneNumber.slice(-4)}`]);
     const session = app.jwt.sign({ sub: organizer.user.id });
@@ -246,6 +279,10 @@ describe("MCP itinerary, travel, and place tools", () => {
     const sent = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId: inviteId });
     expect(sent.json<ToolResponse>().result.isError).toBeUndefined();
     expect(sent.json<ToolResponse>().result.structuredContent.skippedCount).toBe(0);
+    const inviteReplay = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId: inviteId });
+    expect(inviteReplay.json<ToolResponse>().result.isError).toBeUndefined();
+    expect(invitationDispatch).toHaveBeenCalledTimes(1);
+    invitationDispatch.mockRestore();
 
     const cancel = await callMcpTool(app, organizer.token, "propose_trip_cancellation", { tripId: trip.id });
     const cancelId = cancel.json<ToolResponse>().result.structuredContent.proposal.id as string;
@@ -348,6 +385,43 @@ describe("MCP itinerary, travel, and place tools", () => {
     try {
       const applied = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId });
       expect(applied.json<ToolResponse>().result.isError).toBe(true);
+      const persisted = await app.db.query.mcpWriteProposals.findFirst({ where: eq(mcpWriteProposals.id, proposalId) });
+      expect(persisted?.status).toBe("approved");
+      expect(persisted?.outcome).toBeNull();
+      expect(await app.db.query.invitations.findFirst({ where: and(eq(invitations.tripId, trip.id), eq(invitations.inviteePhone, phoneNumber)) })).toBeUndefined();
+    } finally {
+      app.invitationService = originalService;
+    }
+  });
+
+  it("keeps an approved MCP invitation retryable when the shared SMS budget is exhausted", async () => {
+    const trip = await seedTrip();
+    const phoneNumber = generateUniquePhone();
+    const proposal = await callMcpTool(app, organizer.token, "preview_trip_invitation", { tripId: trip.id, phoneNumbers: [phoneNumber] });
+    const proposalId = proposal.json<ToolResponse>().result.structuredContent.proposal.id as string;
+    const session = app.jwt.sign({ sub: organizer.user.id });
+    await app.inject({ method: "POST", url: `/api/mcp/approvals/${proposalId}/decision`, headers: { authorization: `Bearer ${session}`, origin: frontend, "x-journiful-approval": "1" }, payload: { decision: "approve" } });
+
+    const key = `invitation:recipient:${createHash("sha256").update(phoneNumber).digest("hex")}`;
+    for (let i = 0; i < 3; i++) await incrementRateLimitCounter(app.db, key, 24 * 60 * 60 * 1000);
+    await app.db.insert(rateLimitEntries).values({
+      key: `mcp:write:${organizer.user.id}`,
+      count: 0,
+      expiresAt: new Date(Date.now() + 60_000),
+    }).onConflictDoUpdate({
+      target: rateLimitEntries.key,
+      set: { count: 0, expiresAt: new Date(Date.now() + 60_000) },
+    });
+    const originalService = app.invitationService;
+    const insert = vi.fn();
+    app.invitationService = new InvitationService(
+      app.db, app.permissionsService, app.smsService, app.notificationService,
+      app.log, { insert } as never, frontend, app.guestMemberService,
+    );
+    try {
+      const result = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId });
+      expect(result.json<ToolResponse>().result.structuredContent.error.code).toBe("INVITATION_RATE_LIMIT_EXCEEDED");
+      expect(insert).not.toHaveBeenCalled();
       const persisted = await app.db.query.mcpWriteProposals.findFirst({ where: eq(mcpWriteProposals.id, proposalId) });
       expect(persisted?.status).toBe("approved");
       expect(persisted?.outcome).toBeNull();

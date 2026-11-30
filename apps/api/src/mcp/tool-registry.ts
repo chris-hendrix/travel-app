@@ -3,6 +3,7 @@ import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { z } from "zod";
+import { incrementRateLimitCounter } from "@/db/rate-limit-counter.js";
 
 export type McpScope = "journiful:read" | "journiful:write";
 
@@ -10,6 +11,7 @@ export interface McpToolContext {
   app: FastifyInstance;
   userId: string;
   clientId: string;
+  grantId: string;
 }
 
 interface ToolOptions<Schema extends z.ZodObject> {
@@ -25,8 +27,11 @@ interface ToolResult {
   data: Record<string, unknown>;
 }
 
+const MCP_WRITE_LIMIT = 30;
+const MCP_WRITE_WINDOW_MS = 60_000;
+
 export class McpToolError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly details?: Record<string, unknown>) {
     super(message);
   }
 }
@@ -63,6 +68,21 @@ export class McpToolRegistry {
         // Parse the original schema here so tool calls keep the same behavior
         // as the REST API schemas.
         const parsedInput = options.inputSchema.parse(input);
+        if (scope === "journiful:write") {
+          const budget = await incrementRateLimitCounter(
+            this.context.app.db,
+            `mcp:write:${this.context.userId}`,
+            MCP_WRITE_WINDOW_MS,
+          );
+          if (budget.current > MCP_WRITE_LIMIT) {
+            const retryAfterSeconds = Math.max(1, Math.ceil(budget.ttl / 1000));
+            throw new McpToolError(
+              "MCP_WRITE_RATE_LIMITED",
+              `Journiful write limit reached. Try again in ${retryAfterSeconds} seconds.`,
+              { retryAfterSeconds },
+            );
+          }
+        }
         const { summary, data } = await handler(parsedInput, this.context);
         return {
           content: [{ type: "text", text: summary }],
@@ -84,7 +104,7 @@ export class McpToolRegistry {
 
   private toolError(tool: string, error: unknown): CallToolResult {
     if (error instanceof McpToolError) {
-      return errorResult(error.code, error.message);
+      return errorResult(error.code, error.message, error.details);
     }
     if (
       error instanceof Error &&
@@ -102,10 +122,10 @@ export class McpToolRegistry {
   }
 }
 
-function errorResult(code: string, message: string): CallToolResult {
+function errorResult(code: string, message: string, details?: Record<string, unknown>): CallToolResult {
   return {
     isError: true,
     content: [{ type: "text", text: message }],
-    structuredContent: { error: { code, message } },
+    structuredContent: { error: { code, message, ...details } },
   };
 }

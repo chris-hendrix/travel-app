@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { mcpPilotEnrollments, users } from "@/db/schema/index.js";
+import { users } from "@/db/schema/index.js";
 import { generateUniquePhone } from "./test-utils.js";
 
 export const MCP_TEST_ORIGIN = "http://127.0.0.1:18000";
@@ -11,6 +11,7 @@ interface McpRequestOptions {
   token?: string;
   params?: Record<string, unknown>;
   headers?: Record<string, string>;
+  remoteAddress?: string;
 }
 
 export function mcpRequest(app: FastifyInstance, method: string, options: McpRequestOptions = {}) {
@@ -21,6 +22,7 @@ export function mcpRequest(app: FastifyInstance, method: string, options: McpReq
   return app.inject({
     method: "POST",
     url: "/mcp",
+    ...(options.remoteAddress ? { remoteAddress: options.remoteAddress } : {}),
     headers: {
       host: MCP_TEST_HOST,
       accept: "application/json, text/event-stream",
@@ -104,6 +106,5 @@ export async function createMcpTestAccount(app: FastifyInstance, scope = MCP_TES
   }).returning();
   if (!user) throw new Error("Could not seed the Journiful MCP test account.");
 
-  await app.db.insert(mcpPilotEnrollments).values({ phoneNumber: user.phoneNumber, userId: user.id });
   return { user, ...await issueMcpTestToken(app, user.id, scope) };
 }

@@ -6,13 +6,14 @@ import { buildApp } from "@/app.js";
 import { env } from "@/config/env.js";
 import {
   invitations,
-  mcpPilotEnrollments,
+  mcpOAuthRecords,
   members,
   rateLimitEntries,
   trips,
   users,
 } from "@/db/schema/index.js";
 import { registerMcpOAuth } from "@/mcp/oauth.js";
+import { UserService } from "@/services/user.service.js";
 import {
   consumeMcpSmsBudget,
   registerMcpOAuthInteraction,
@@ -64,7 +65,7 @@ describe("Journiful MCP SMS account linking", () => {
     return response;
   }
 
-  async function start() {
+  async function start(scope = "journiful:read journiful:write") {
     const verifier = randomBytes(32).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     const query = new URLSearchParams({
@@ -74,7 +75,7 @@ describe("Journiful MCP SMS account linking", () => {
       code_challenge: challenge,
       code_challenge_method: "S256",
       resource: `${issuer}/mcp`,
-      scope: "journiful:read journiful:write",
+      scope,
       state: "agent-callback-state",
     });
     const entry = await request("GET", `/mcp/oauth/authorize?${query}`);
@@ -86,10 +87,6 @@ describe("Journiful MCP SMS account linking", () => {
     const csrf = /name="csrf" value="([^"]+)"/.exec(page.body)?.[1];
     expect(csrf).toBeTruthy();
     return { interaction, csrf: csrf!, verifier };
-  }
-
-  async function enroll() {
-    await app.db.insert(mcpPilotEnrollments).values({ phoneNumber });
   }
 
   async function setupInvitation() {
@@ -154,7 +151,7 @@ describe("Journiful MCP SMS account linking", () => {
       url: "/mcp/oauth/register",
       headers,
       payload: {
-        client_name: "Test Codex",
+        client_name: "Test <Codex>",
         redirect_uris: [redirectUri],
         grant_types: ["authorization_code", "refresh_token"],
         token_endpoint_auth_method: "none",
@@ -170,8 +167,7 @@ describe("Journiful MCP SMS account linking", () => {
     await app.close();
   });
 
-  it("links an existing enrolled account only after an explicit decision", async () => {
-    await enroll();
+  it("links an existing account without enrollment only after an explicit decision", async () => {
     const user = await app.authService.getOrCreateUser(phoneNumber);
     await app.authService.updateProfile(user.id, {
       displayName: "Existing Traveler",
@@ -198,6 +194,21 @@ describe("Journiful MCP SMS account linking", () => {
     ).toBe(303);
     const page = await request("GET", interaction);
     expect(page.body).toContain("Existing Traveler");
+    expect(page.body).toContain("Test &lt;Codex&gt;");
+    expect(page.body).not.toContain("<Codex>");
+    expect(page.body).toContain(
+      "Client callback origin: <code>http://127.0.0.1:41234</code>",
+    );
+    expect(page.body).toContain(
+      "With write access, it can also add, change, or remove trip records",
+    );
+    expect(page.body).toContain(
+      "Details the client receives may be handled under that client’s own privacy policy",
+    );
+    expect(page.body).toContain(
+      "You can disconnect Journiful from the client in your Profile",
+    );
+    expect(page.body).toContain("Declining creates no connection or access grant.");
     expect(page.headers["cache-control"]).toBe("no-store");
     const redirect = await complete(interaction, csrf, "approve");
     const grant = await request("POST", "/mcp/oauth/token", {
@@ -211,11 +222,6 @@ describe("Journiful MCP SMS account linking", () => {
     expect(grant.statusCode).toBe(200);
     expect(grant.json().access_token).toBeTypeOf("string");
     expect(cookies.has("auth_token")).toBe(false);
-    const [row] = await app.db
-      .select()
-      .from(mcpPilotEnrollments)
-      .where(eq(mcpPilotEnrollments.phoneNumber, phoneNumber));
-    expect(row?.userId).toBe(user.id);
   });
 
   it("blocks verification dispatch after the shared source-network budget is exhausted", async () => {
@@ -275,8 +281,7 @@ describe("Journiful MCP SMS account linking", () => {
 
   it("resumes browser signup, processes a pending invitation, and supports declining OAuth consent", async () => {
     const tripId = await setupInvitation();
-    await enroll();
-    const { interaction, csrf } = await start();
+    const { interaction, csrf } = await start("journiful:read");
     await request("POST", `${interaction}/sms`, {
       csrf,
       phoneNumber,
@@ -319,6 +324,12 @@ describe("Journiful MCP SMS account linking", () => {
       ).statusCode,
     ).toBe(303);
     expect((await request("GET", interaction)).body).toContain("New Traveler");
+    const consentPage = await request("GET", interaction);
+    expect(consentPage.body).toContain("This request is read-only; it cannot change trip records.");
+    expect(consentPage.body).not.toContain("With write access");
+    expect(consentPage.body).toContain(
+      "Client callback origin: <code>http://127.0.0.1:41234</code>",
+    );
     const redirect = await complete(interaction, csrf, "decline");
     expect(redirect.searchParams.get("error")).toBe("access_denied");
     expect(redirect.searchParams.get("code")).toBeNull();
@@ -326,6 +337,12 @@ describe("Journiful MCP SMS account linking", () => {
       .select()
       .from(users)
       .where(eq(users.phoneNumber, phoneNumber));
+    expect(user).toBeTruthy();
+    const grants = await app.db
+      .select()
+      .from(mcpOAuthRecords)
+      .where(eq(mcpOAuthRecords.userId, user!.id));
+    expect(grants).toHaveLength(0);
     expect(user?.displayName).toBe("New Traveler");
     expect(user?.smsConsentAt).toBeInstanceOf(Date);
     const [member] = await app.db
@@ -336,7 +353,12 @@ describe("Journiful MCP SMS account linking", () => {
     expect(member?.status).toBe("going");
   });
 
-  it("verifies an unenrolled production phone without creating an account or processing its invite", async () => {
+  it("allows a recycled phone to sign up as a new account", async () => {
+    const previous = await app.authService.getOrCreateUser(phoneNumber);
+    await app.authService.updateProfile(previous.id, {
+      displayName: "Previous Owner",
+    });
+    await new UserService(app.db).deleteAccount(previous.id);
     const tripId = await setupInvitation();
     const { interaction, csrf } = await start();
     await request("POST", `${interaction}/sms`, {
@@ -349,29 +371,34 @@ describe("Journiful MCP SMS account linking", () => {
       code: smsCode,
     });
     expect(checkCode).toHaveBeenCalledWith(phoneNumber, smsCode);
-    expect(denied.statusCode).toBe(403);
-    expect(denied.body).toContain("private pilot");
+    expect(denied.statusCode).toBe(303);
+    expect((await request("GET", interaction)).body).toContain("Display name");
     expect(
-      await app.db
-        .select()
-        .from(users)
-        .where(eq(users.phoneNumber, phoneNumber)),
-    ).toEqual([]);
+      (
+        await request("POST", `${interaction}/profile`, {
+          csrf,
+          displayName: "New Owner",
+        })
+      ).statusCode,
+    ).toBe(303);
+    expect((await request("GET", interaction)).body).toContain("New Owner");
     const [invitation] = await app.db
       .select()
       .from(invitations)
       .where(eq(invitations.tripId, tripId));
-    expect(invitation?.status).toBe("pending");
-    expect(
-      (await request("POST", `${interaction}/approve`, { csrf })).statusCode,
-    ).toBe(400);
+    expect(invitation?.status).toBe("accepted");
+    const [newOwner] = await app.db
+      .select()
+      .from(users)
+      .where(eq(users.phoneNumber, phoneNumber));
+    expect(newOwner?.id).not.toBe(previous.id);
+    expect(newOwner?.displayName).toBe("New Owner");
   });
 
-  it("denies an App Review number before SMS even if it was enrolled", async () => {
+  it("denies an App Review number before SMS", async () => {
     const reviewPhones = app.config.REVIEW_PHONES;
     app.config.REVIEW_PHONES = [...reviewPhones, phoneNumber];
     try {
-      await enroll();
       const { interaction, csrf } = await start();
       const denied = await request("POST", `${interaction}/sms`, {
         csrf,
@@ -420,6 +447,50 @@ describe("Journiful MCP SMS account linking", () => {
       smsConsent: "on",
     });
     expect(limit.statusCode).toBe(429);
+  });
+
+  it("shares normalized send quotas across REST and MCP without charging verification", async () => {
+    const nationalPhone = `(${phoneNumber.slice(2, 5)}) ${phoneNumber.slice(5, 8)}-${phoneNumber.slice(8)}`;
+    const { interaction, csrf } = await start();
+
+    for (let index = 0; index < 3; index++) {
+      const sent = await app.inject({
+        method: "POST",
+        url: "/api/auth/request-code",
+        payload: { phoneNumber, smsConsent: true },
+      });
+      expect(sent.statusCode).toBe(200);
+    }
+
+    const firstMcpSend = await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber: nationalPhone,
+      smsConsent: "on",
+    });
+    expect(firstMcpSend.statusCode).toBe(303);
+
+    const invalidVerification = await request(
+      "POST",
+      `${interaction}/verify`,
+      { csrf, code: "000000" },
+    );
+    expect(invalidVerification.statusCode).toBe(400);
+    expect(checkCode).toHaveBeenCalledWith(phoneNumber, "000000");
+
+    const fifthSend = await app.inject({
+      method: "POST",
+      url: "/api/auth/request-code",
+      payload: { phoneNumber, smsConsent: true },
+    });
+    expect(fifthSend.statusCode).toBe(200);
+
+    const mcpResend = await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber,
+      smsConsent: "on",
+    });
+    expect(mcpResend.statusCode).toBe(429);
+    expect(app.verificationService.sendCode).toHaveBeenCalledTimes(5);
   });
 
   it("shares the REST account lockout for the normalized phone", async () => {

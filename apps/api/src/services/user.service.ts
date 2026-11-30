@@ -2,16 +2,17 @@ import {
   users,
   invitations,
   pushSubscriptions,
-  mcpPilotEnrollments,
   mcpOAuthBrowserStates,
-  mcpOAuthRecords,
-  mcpWriteProposals,
   type User,
 } from "@/db/schema/index.js";
 import type { AppDatabase } from "@/types/index.js";
 import { isPhoneTombstone } from "@/lib/phone-visibility.js";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
-import { lockMcpEnrollmentPhone } from "@/db/mcp-enrollment-lock.js";
+import { lockPhoneAccount } from "@/db/phone-account-lock.js";
+import {
+  lockMcpAccount,
+  revokeMcpAccountInTransaction,
+} from "@/mcp/revoke-account.js";
 import { withoutQueryParameters } from "@/plugins/query-logger.js";
 import { UserNotFoundError } from "../errors.js";
 
@@ -72,12 +73,16 @@ export class UserService implements IUserService {
         throw new UserNotFoundError();
       }
       if (!isPhoneTombstone(releasedNumber)) {
-        await lockMcpEnrollmentPhone(tx, releasedNumber);
+        await lockPhoneAccount(tx, releasedNumber);
         // Another deletion may have released the number while we waited.
         releasedNumber = await readPhone();
         if (!releasedNumber) throw new UserNotFoundError();
       }
       const liveNumber = isPhoneTombstone(releasedNumber) ? undefined : releasedNumber;
+
+      // Account-scoped MCP writes lock this row before inserting a proposal.
+      // Take it before browser-state and grant cleanup to keep one lock order.
+      await lockMcpAccount(tx, userId);
 
       // A push subscription is personal data pointing at a device; drop it
       // before the row is anonymized rather than relying on a cascade that
@@ -86,7 +91,6 @@ export class UserService implements IUserService {
         .delete(pushSubscriptions)
         .where(eq(pushSubscriptions.userId, userId));
       // Match verified sessions and abandoned states for the number the account is releasing.
-      // Browser interaction states precede enrollment rows in the OAuth lock order.
       await tx.delete(mcpOAuthBrowserStates).where(or(
         eq(mcpOAuthBrowserStates.userId, userId),
         liveNumber === undefined ? undefined : and(
@@ -94,15 +98,7 @@ export class UserService implements IUserService {
           eq(mcpOAuthBrowserStates.phoneNumber, liveNumber),
         ),
       ));
-      await tx.delete(mcpPilotEnrollments).where(or(
-        eq(mcpPilotEnrollments.userId, userId),
-        liveNumber === undefined ? undefined : and(
-          isNull(mcpPilotEnrollments.userId),
-          eq(mcpPilotEnrollments.phoneNumber, liveNumber),
-        ),
-      ));
-      await tx.delete(mcpOAuthRecords).where(eq(mcpOAuthRecords.userId, userId));
-      await tx.delete(mcpWriteProposals).where(eq(mcpWriteProposals.actorId, userId));
+      await revokeMcpAccountInTransaction(tx, null, userId);
 
       const updated: User[] = await tx
         .update(users)

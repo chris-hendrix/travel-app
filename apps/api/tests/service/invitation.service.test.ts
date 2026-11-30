@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { db } from "@/config/database.js";
 import {
@@ -11,8 +12,9 @@ import {
   paymentParticipants,
   notificationPreferences,
   notifications,
+  rateLimitEntries,
 } from "@/db/schema/index.js";
-import { eq, or, and } from "drizzle-orm";
+import { eq, or, and, sql } from "drizzle-orm";
 import { InvitationService } from "@/services/invitation.service.js";
 import { loadTripSplits } from "@/services/payment-split.js";
 import { PermissionsService } from "@/services/permissions.service.js";
@@ -32,6 +34,8 @@ import {
 } from "@/errors.js";
 import { QUEUE } from "@/queues/types.js";
 import type { PgBoss } from "pg-boss";
+import { incrementRateLimitCounter } from "@/db/rate-limit-counter.js";
+import { InvitationRateLimitError } from "@/errors.js";
 
 // Create service instances with db for testing
 const permissionsService = new PermissionsService(db);
@@ -55,9 +59,16 @@ describe("invitation.service", () => {
   let testNonMemberId: string;
 
   let testTripId: string;
+  let extraTripIds: string[] = [];
 
   // Clean up test data (safe for parallel execution)
   const cleanup = async () => {
+    for (const tripId of extraTripIds) {
+      await db.delete(invitations).where(eq(invitations.tripId, tripId));
+      await db.delete(members).where(eq(members.tripId, tripId));
+      await db.delete(trips).where(eq(trips.id, tripId));
+    }
+    extraTripIds = [];
     // Delete in reverse order of foreign key dependencies.
     // payments/member-scoped rows first: payment_participants.member_id is
     // ON DELETE RESTRICT, so participant rows must go before members.
@@ -332,6 +343,84 @@ describe("invitation.service", () => {
   });
 
   describe("createInvitations", () => {
+    it("caps invitation SMS per recipient across trips and rolls back a concurrent loser", async () => {
+      const makeTrip = async (name: string) => {
+        const [trip] = await db.insert(trips).values({
+          name,
+          destination: "Rome",
+          preferredTimezone: "Europe/Rome",
+          createdBy: testOrganizerId,
+        }).returning();
+        await db.insert(members).values({ tripId: trip!.id, userId: testOrganizerId, status: "going", isOrganizer: true });
+        extraTripIds.push(trip!.id);
+        return trip!.id;
+      };
+      const otherTripId = await makeTrip("Second test trip");
+      const concurrentTripOne = await makeTrip("Concurrent test trip one");
+      const concurrentTripTwo = await makeTrip("Concurrent test trip two");
+      const phone = generateUniquePhone();
+
+      await invitationService.createInvitations(testOrganizerId, testTripId, [phone]);
+      await invitationService.createInvitations(testOrganizerId, otherTripId, [phone]);
+      const concurrentPhone = generateUniquePhone();
+      await invitationService.createInvitations(testOrganizerId, testTripId, [concurrentPhone]);
+      await invitationService.createInvitations(testOrganizerId, otherTripId, [concurrentPhone]);
+      const recipientKey = `invitation:recipient:${createHash("sha256").update(concurrentPhone).digest("hex")}`;
+      const beforeConcurrent = await db.select().from(rateLimitEntries).where(eq(rateLimitEntries.key, recipientKey));
+      expect(beforeConcurrent[0]?.count).toBe(2);
+      const results = await Promise.allSettled([
+        invitationService.createInvitations(testOrganizerId, concurrentTripOne, [concurrentPhone]),
+        invitationService.createInvitations(testOrganizerId, concurrentTripTwo, [concurrentPhone]),
+      ]);
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+      expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+      const concurrentRows = await db.select().from(invitations).where(eq(invitations.inviteePhone, concurrentPhone));
+      expect(concurrentRows).toHaveLength(3);
+    });
+
+    it("does not charge invitation budgets for skipped recipients", async () => {
+      const rateRowsBefore = await db.select().from(rateLimitEntries).where(sql`key LIKE ${`invitation:organizer:${testOrganizerId}:%`}`);
+      const result = await invitationService.createInvitations(testOrganizerId, testTripId, [testOrganizerPhone]);
+      expect(result.invitations).toHaveLength(0);
+      const rateRowsAfter = await db.select().from(rateLimitEntries).where(sql`key LIKE ${`invitation:organizer:${testOrganizerId}:%`}`);
+      expect(rateRowsAfter).toHaveLength(rateRowsBefore.length);
+    });
+
+    it("blocks exhausted recipient SMS before queueing and rolls back membership and invitation rows", async () => {
+      const recipientKey = `invitation:recipient:${createHash("sha256").update(testNonMemberPhone).digest("hex")}`;
+      for (let i = 0; i < 3; i++) await incrementRateLimitCounter(db, recipientKey, 24 * 60 * 60 * 1000);
+      const insert = vi.fn();
+      const sendMessage = vi.spyOn(smsService, "sendMessage");
+      const service = new InvitationService(
+        db,
+        permissionsService,
+        smsService,
+        notificationService,
+        undefined,
+        { insert } as unknown as PgBoss,
+      );
+
+      await expect(service.createInvitations(testOrganizerId, testTripId, [testNonMemberPhone]))
+        .rejects.toThrow(InvitationRateLimitError);
+      expect(insert).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(await db.select().from(invitations).where(and(eq(invitations.tripId, testTripId), eq(invitations.inviteePhone, testNonMemberPhone)))).toHaveLength(0);
+      expect(await db.select().from(members).where(and(eq(members.tripId, testTripId), eq(members.userId, testNonMemberId)))).toHaveLength(0);
+      sendMessage.mockRestore();
+    });
+
+    it("caps invitation SMS at 25 per organizer across trip dispatches", async () => {
+      const otherTrip = await db.insert(trips).values({ name: "Organizer quota trip", destination: "Oslo", preferredTimezone: "Europe/Oslo", createdBy: testOrganizerId }).returning();
+      extraTripIds.push(otherTrip[0]!.id);
+      await db.insert(members).values({ tripId: otherTrip[0]!.id, userId: testOrganizerId, status: "going", isOrganizer: true });
+      for (let i = 0; i < 25; i++) {
+        await incrementRateLimitCounter(db, `invitation:organizer:${testOrganizerId}`, 24 * 60 * 60 * 1000);
+      }
+      const phone = generateUniquePhone();
+      await expect(invitationService.createInvitations(testOrganizerId, otherTrip[0]!.id, [phone]))
+        .rejects.toThrow(InvitationRateLimitError);
+      expect(await db.select().from(invitations).where(and(eq(invitations.tripId, otherTrip[0]!.id), eq(invitations.inviteePhone, phone)))).toHaveLength(0);
+    });
     it("should create invitations for new phone numbers", async () => {
       const phone1 = generateUniquePhone();
       const phone2 = generateUniquePhone();

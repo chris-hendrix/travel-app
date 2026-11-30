@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import Fastify, { type InjectOptions } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import { db } from "@/config/database.js";
-import { mcpOAuthRecords, users } from "@/db/schema/index.js";
+import { mcpOAuthRecords, rateLimitEntries, users } from "@/db/schema/index.js";
 import { registerMcpOAuth } from "@/mcp/oauth.js";
 import { generateUniquePhone } from "../test-utils.js";
 
@@ -274,6 +274,7 @@ describe("Journiful MCP OAuth", () => {
       userId: accountId,
       displayName: "OAuth Test Account",
       clientId: attempt.clientId,
+      grantId: expect.any(String),
       scopes: ["journiful:read", "journiful:write"],
     });
   });
@@ -282,6 +283,105 @@ describe("Journiful MCP OAuth", () => {
     const registered = await register(local, redirect, scopes);
     expect(registered.statusCode, registered.body).toBe(201);
     expect(registered.json()).toMatchObject({ scope: scopes });
+  });
+
+  it("groups IPv6 registration sources and rejects before persisting a client", async () => {
+    const prefix = `2001:db8:${Math.floor(Math.random() * 0xffff).toString(16)}:7`;
+    for (let index = 1; index <= 12; index += 1) {
+      const response = await local.inject({
+        method: "POST",
+        url: "/mcp/oauth/register",
+        headers: { "x-forwarded-for": `${prefix}::${index}` },
+        payload: {
+          client_name: "IPv6 quota client",
+          token_endpoint_auth_method: "none",
+          grant_types: ["authorization_code", "refresh_token"],
+          redirect_uris: [redirect],
+        },
+      });
+      expect(response.statusCode, response.body).toBe(201);
+    }
+
+    const [before] = await db
+      .select({ total: count() })
+      .from(mcpOAuthRecords)
+      .where(
+        and(
+          eq(mcpOAuthRecords.issuer, local.oauth.issuer),
+          eq(mcpOAuthRecords.model, "Client"),
+        ),
+      );
+    const denied = await local.inject({
+      method: "POST",
+      url: "/mcp/oauth/register",
+      headers: { "x-forwarded-for": `${prefix}::13` },
+      payload: {
+        client_name: "IPv6 quota client",
+        token_endpoint_auth_method: "none",
+        grant_types: ["authorization_code", "refresh_token"],
+        redirect_uris: [redirect],
+      },
+    });
+    const [after] = await db
+      .select({ total: count() })
+      .from(mcpOAuthRecords)
+      .where(
+        and(
+          eq(mcpOAuthRecords.issuer, local.oauth.issuer),
+          eq(mcpOAuthRecords.model, "Client"),
+        ),
+      );
+
+    expect(denied.statusCode).toBe(429);
+    expect(after!.total).toBe(before!.total);
+  });
+
+  it("enforces the shared registration ceiling before persisting a client", async () => {
+    const key = "mcp-oauth:registration:global";
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    await db
+      .insert(rateLimitEntries)
+      .values({ key, count: 500, expiresAt })
+      .onConflictDoUpdate({
+        target: rateLimitEntries.key,
+        set: { count: 500, expiresAt },
+      });
+    try {
+      const [before] = await db
+        .select({ total: count() })
+        .from(mcpOAuthRecords)
+        .where(
+          and(
+            eq(mcpOAuthRecords.issuer, local.oauth.issuer),
+            eq(mcpOAuthRecords.model, "Client"),
+          ),
+        );
+      const denied = await local.inject({
+        method: "POST",
+        url: "/mcp/oauth/register",
+        headers: { "x-forwarded-for": "198.51.100.41" },
+        payload: {
+          client_name: "OAuth test client",
+          token_endpoint_auth_method: "none",
+          grant_types: ["authorization_code", "refresh_token"],
+          redirect_uris: [redirect],
+        },
+      });
+      const [after] = await db
+        .select({ total: count() })
+        .from(mcpOAuthRecords)
+        .where(
+          and(
+            eq(mcpOAuthRecords.issuer, local.oauth.issuer),
+            eq(mcpOAuthRecords.model, "Client"),
+          ),
+        );
+
+      expect(denied.statusCode).toBe(429);
+      expect(after!.total).toBe(before!.total);
+    } finally {
+      await db.delete(rateLimitEntries).where(eq(rateLimitEntries.key, key));
+    }
   });
 
   it("rejects invalid redirects and does not send an authorization response to a mismatched path", async () => {

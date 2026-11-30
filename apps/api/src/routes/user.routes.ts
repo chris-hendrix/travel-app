@@ -84,6 +84,16 @@ export async function userRoutes(fastify: FastifyInstance) {
       },
       userController.removeProfilePhoto,
     );
+
+    /** DELETE /me/mcp — revoke this account's MCP access. */
+    scope.delete(
+      "/me/mcp",
+      {
+        config: { rateLimit: writeRateLimitConfig },
+        schema: { response: { 200: deleteAccountResponseSchema } },
+      },
+      userController.disconnectMcp,
+    );
   });
 
   /**

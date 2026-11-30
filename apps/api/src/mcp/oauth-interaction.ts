@@ -3,7 +3,6 @@ import { isIP } from "node:net";
 import { and, eq, gt, isNull, lte } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type Provider from "oidc-provider";
-import { parsePhoneNumberWithError } from "libphonenumber-js";
 import {
   completeProfileSchema,
   requestCodeSchema,
@@ -13,12 +12,11 @@ import { primaryOrigin } from "@/config/env.js";
 import { incrementRateLimitCounter } from "@/db/rate-limit-counter.js";
 import {
   mcpOAuthBrowserStates,
-  mcpPilotEnrollments,
-  users,
   type User,
 } from "@/db/schema/index.js";
 import { AccountLockedError, InvalidCodeError } from "@/errors.js";
 import {
+  normalizeVerificationPhone,
   smsRateLimitConfig,
   verifyCodeRateLimitConfig,
 } from "@/middleware/rate-limit.middleware.js";
@@ -31,6 +29,7 @@ import { auditLog } from "@/utils/audit.js";
 import { validatePhoneNumber } from "@/utils/phone.js";
 import type { AppDatabase } from "@/types/index.js";
 import { withoutQueryParameters } from "@/plugins/query-logger.js";
+import { lockPhoneAccount } from "@/db/phone-account-lock.js";
 
 const MCP_SMS_WINDOW_MS = 60 * 60 * 1000;
 const MCP_SMS_SOURCE_MAX = 20;
@@ -107,7 +106,7 @@ interface OAuthInteractionOptions {
 }
 
 const route = "/mcp/oauth/interaction/:uid";
-const pilotDenied = "This phone is outside the Journiful private pilot.";
+const accountUnavailable = "This Journiful account can't connect right now.";
 
 function escapeHtml(value: string): string {
   return value
@@ -195,7 +194,6 @@ async function bindVerifiedUser(
   app: FastifyInstance,
   state: BrowserState,
   phone: string,
-  production: boolean,
 ): Promise<User | null | undefined> {
   const pending = and(
     stateMatches(state),
@@ -204,6 +202,9 @@ async function bindVerifiedUser(
   );
 
   return app.db.transaction(async (tx) => {
+    // Deletion uses the same phone-first order before it clears browser states.
+    // This keeps a recycled number from binding against the account being deleted.
+    await lockPhoneAccount(tx, phone);
     // A concurrent reset, verify, or expiry may have invalidated this step.
     const [current] = await tx
       .select({ uid: mcpOAuthBrowserStates.uid })
@@ -212,36 +213,8 @@ async function bindVerifiedUser(
       .for("update");
     if (!current) return undefined;
 
-    let linkedUserId: string | null = null;
-    if (production) {
-      // A row linked once authorizes only that account, even if the phone
-      // is recycled. Lock it before onboarding can create or bind a user.
-      const [enrollment] = await tx
-        .select({ userId: mcpPilotEnrollments.userId })
-        .from(mcpPilotEnrollments)
-        .where(eq(mcpPilotEnrollments.phoneNumber, phone))
-        .for("update");
-      if (!enrollment) return null;
-      linkedUserId = enrollment.userId;
-    }
-
-    const account = linkedUserId
-      ? (
-          await tx
-            .select()
-            .from(users)
-            .where(
-              and(eq(users.id, linkedUserId), eq(users.phoneNumber, phone)),
-            )
-        )[0]
-      : await getOrCreatePhoneUser(tx, phone);
+    const account = await getOrCreatePhoneUser(tx, phone);
     if (!availableUser(account)) return null;
-    if (production && !linkedUserId) {
-      await tx
-        .update(mcpPilotEnrollments)
-        .set({ userId: account.id })
-        .where(eq(mcpPilotEnrollments.phoneNumber, phone));
-    }
     await tx
       .update(mcpOAuthBrowserStates)
       .set({ userId: account.id })
@@ -331,13 +304,6 @@ export async function registerMcpOAuthInteraction(
       if (!state.userId) return null;
       const user = await app.authService.getUserById(state.userId);
       if (!availableUser(user) || isReviewPhone(user.phoneNumber)) return null;
-      if (oauth.production) {
-        const [enrolled] = await app.db
-          .select({ userId: mcpPilotEnrollments.userId })
-          .from(mcpPilotEnrollments)
-          .where(eq(mcpPilotEnrollments.userId, user.id));
-        if (!enrolled) return null;
-      }
       return user;
     }
 
@@ -415,7 +381,7 @@ export async function registerMcpOAuthInteraction(
         return page(
           reply,
           "Connection unavailable",
-          `<p>${pilotDenied}</p>`,
+          `<p>${accountUnavailable}</p>`,
           403,
         );
       if (!user.displayName.trim()) {
@@ -445,9 +411,11 @@ export async function registerMcpOAuthInteraction(
         reply,
         "Allow Journiful access?",
         `
-        <p><strong>${clientName}</strong> is requesting access as <strong>${escapeHtml(user.displayName)}</strong>.</p>
-        <p>${canWrite ? "It can view and manage trip records according to your role." : "It can view trip records according to your role."}</p>
-        <p>Return address: <code>${escapeHtml(destination)}</code></p>${alert}
+        <p><strong>${clientName}</strong> is a client supplied name. It is asking to connect to Journiful as <strong>${escapeHtml(user.displayName)}</strong>.</p>
+        <p>With read access, it can receive trip details your Journiful role lets you view. ${canWrite ? "With write access, it can also add, change, or remove trip records where your role allows." : "This request is read-only; it cannot change trip records."}</p>
+        <p>Details the client receives may be handled under that client’s own privacy policy and data controls. You can disconnect Journiful from the client in your Profile; this stops future access, but cannot remove information the client has already received.</p>
+        <p>Client callback origin: <code>${escapeHtml(destination)}</code></p>${alert}
+        <p>Declining creates no connection or access grant.</p>
         <form method="post" action="${action}/approve" class="actions">
           ${csrf}
           <button>Allow access</button>
@@ -531,24 +499,16 @@ export async function registerMcpOAuthInteraction(
         preValidation: withoutSqlParameters(async (request, reply) => {
           await preparePost(request, reply);
           const context = postContexts.get(request);
-          if (context?.state.phoneNumber)
-            request.body.phoneNumber = context.state.phoneNumber;
+          request.body.phoneNumber = context?.state.phoneNumber
+            ? context.state.phoneNumber
+            : normalizeVerificationPhone(request.body.phoneNumber?.trim() ?? "");
         }),
       },
       withoutSqlParameters(async (request, reply) => {
         const { interaction, state } = postContexts.get(request)!;
         if (state.userId) return restartMessage(reply);
-        const submittedPhone = request.body.phoneNumber?.trim() ?? "";
-        let phoneInput = submittedPhone;
-        if (!submittedPhone.startsWith("+")) {
-          try {
-            phoneInput = parsePhoneNumberWithError(submittedPhone, "US").number;
-          } catch {
-            // Keep the invalid input for the existing request schema's error path.
-          }
-        }
         const parsed = requestCodeSchema.safeParse({
-          phoneNumber: phoneInput,
+          phoneNumber: request.body.phoneNumber?.trim() ?? "",
           smsConsent: !!state.phoneNumber || request.body.smsConsent === "on",
         });
         const phone =
@@ -561,7 +521,7 @@ export async function registerMcpOAuthInteraction(
         }
         if (isReviewPhone(phone)) {
           return view(reply, interaction, state, {
-            message: pilotDenied,
+            message: accountUnavailable,
             status: 403,
           });
         }
@@ -620,7 +580,7 @@ export async function registerMcpOAuthInteraction(
         }
         if (isReviewPhone(state.phoneNumber)) {
           return view(reply, interaction, state, {
-            message: pilotDenied,
+            message: accountUnavailable,
             status: 403,
           });
         }
@@ -651,12 +611,11 @@ export async function registerMcpOAuthInteraction(
           app,
           state,
           state.phoneNumber,
-          oauth.production,
         );
         if (user === undefined) return restartMessage(reply);
         if (!user) {
           return view(reply, interaction, state, {
-            message: pilotDenied,
+            message: accountUnavailable,
             status: 403,
           });
         }
@@ -720,13 +679,13 @@ export async function registerMcpOAuthInteraction(
           const { interaction, state } = postContexts.get(request)!;
           const user = await getActiveUser(state);
           if (!user?.displayName.trim()) return restartMessage(reply);
-          const [consumed] = await app.db
-            .delete(mcpOAuthBrowserStates)
-            .where(stateMatches(state))
-            .returning({ uid: mcpOAuthBrowserStates.uid });
-          if (!consumed) return restartMessage(reply);
 
           if (decision === "decline") {
+            const [consumed] = await app.db
+              .delete(mcpOAuthBrowserStates)
+              .where(stateMatches(state))
+              .returning({ uid: mcpOAuthBrowserStates.uid });
+            if (!consumed) return restartMessage(reply);
             const location = await oauth.provider.interactionResult(
               request.raw,
               reply.raw,
@@ -748,6 +707,18 @@ export async function registerMcpOAuthInteraction(
             String(interaction.params.scope),
           );
           const grantId = await grant.save();
+          // Persist the grant before consuming the browser state. Disconnect
+          // deletes the state and all grants in one transaction. If it wins
+          // this race, this conditional consume fails and we remove the grant
+          // we just wrote; if approval wins, disconnect sees and removes it.
+          const [consumed] = await app.db
+            .delete(mcpOAuthBrowserStates)
+            .where(stateMatches(state))
+            .returning({ uid: mcpOAuthBrowserStates.uid });
+          if (!consumed) {
+            await oauth.provider.Grant.find(grantId).then((saved) => saved?.destroy());
+            return restartMessage(reply);
+          }
           const location = await oauth.provider.interactionResult(
             request.raw,
             reply.raw,

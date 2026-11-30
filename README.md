@@ -48,7 +48,7 @@ Requires **Node.js 22+**, **pnpm 10+**, and **Docker** with Compose v2.
 - [AGENTS.md](AGENTS.md) — Project conventions, dev workflow, and constraints (read this first when contributing)
 - [DEPLOYMENT.md](DEPLOYMENT.md) — Railway topology and production deploy
 
-## Journiful MCP private pilot
+## Journiful MCP
 
 The API can expose Journiful as a Streamable HTTP MCP server at `/mcp`. It is
 disabled by default. In local development, set `MCP_ENABLED=true` and
@@ -61,14 +61,38 @@ codex mcp login journiful-local
 codex mcp list
 ```
 
-OAuth opens Journiful's phone sign-in or signup flow. Use the test code
-`123456` only with local mock SMS accounts. The account must have a complete
-profile. The server provides trip, event, stay, travel, and saved-place tools;
+For a local connection, use `http://127.0.0.1:8000/mcp`; OAuth opens Journiful's
+phone sign-in or signup flow. Local mock SMS accounts use the test code
+`123456`. The production endpoint is `https://api.journiful.app/mcp`. Any active
+account with a verified phone and complete profile can connect, including a new
+account created during OAuth sign-in. Production `REVIEW_PHONES` are excluded
+from MCP access even though the app's review sign-in bypass may let them use
+code `123456`.
+
+Review the named client, callback origin, and read or write access on the
+Journiful consent screen. A connected client can receive trip details your role
+allows it to view; write access lets it change trip records within your role.
+Information already received is subject to the client's privacy policy and
+cannot be recalled. To stop future access, disconnect MCP access from **Profile**
+in Journiful; this revokes all MCP connections for your account and clears
+outstanding approvals. Changes already made to trips remain. Reconnect from the
+client if you want to authorize it again. Email and contacts stay in their
+source connector: send Journiful only selected, structured reservation fields
+or recipients, never messages, attachments, or whole address books.
+
+Abuse limits include 5 verification-code sends per normalized phone per hour
+and 10 verification attempts per phone per 15 minutes, shared across app and
+MCP sign-in. MCP verification SMS is also capped at 20 per source network per
+hour and 300 per service per hour. Invitation SMS is capped at 25 per organizer
+per day and 3 per recipient per day. MCP writes are capped at 30 tool calls per
+account per minute; Places lookups at 100 and flight lookups at 30 per account
+per minute. OAuth client registration is capped at 12 per source per 5 minutes
+and 500 service-wide per day. The HTTP transport also has a 300-request per-IP
+per-minute safety limit.
+
+The server provides trip, event, stay, travel, and saved-place tools;
 organizers can propose reservation imports and invitations, and cancellation
 requires approval in the Journiful browser before the MCP client applies it.
-An email or contacts connector remains in the client: send only selected,
-structured reservation fields or recipients to Journiful, never messages,
-attachments, or whole address books.
 
 For a provider-backed location, call `search_places`, choose a candidate, then
 call `get_place_details` with that candidate's ID, short name, types, and the
@@ -89,7 +113,10 @@ Journiful OAuth and SMS sign-in flow, then exercises trip, event, stay,
 travel, selected and typed saved-place, invitation, reservation-import, and cancellation tools.
 It opens the Expo web approval screen in Playwright, checks the sign-in return
 and saved decision after reload, and removes the generated accounts when it
-finishes. It requires `GOOGLE_MAPS_API_KEY` in `apps/api/.env` and the local
+finishes. The smoke also verifies Profile disconnect and a fresh OAuth
+reconnect; set `MCP_SMOKE_EVIDENCE_DIR=/tmp/journiful-mcp-smoke` to save
+synthetic consent and disconnect screenshots plus a WebM outside the Git
+workspace. It requires `GOOGLE_MAPS_API_KEY` in `apps/api/.env` and the local
 fixed verification code `123456`. It refuses non-loopback API or app URLs.
 
 Start the required devcontainer and local database with `make test-up`. In one
@@ -117,7 +144,10 @@ The flight lookup is also called once and reports whether the configured
 provider found a flight, returned no match, or was unavailable. Local test
 accounts and trip data stay in the local database; production is never used.
 
-Production is a separate, opt-in pilot. Keep `MCP_ENABLED=false` until the
-private pilot is explicitly approved. Configure the API's `MCP_PUBLIC_ORIGIN`
-as `https://api.journiful.app`, enroll each phone using the operator command,
-then enable MCP. See [the rollout and rollback notes](DEPLOYMENT.md#journiful-mcp-private-pilot).
+Production availability is controlled by `MCP_ENABLED`. Set the API's
+`MCP_PUBLIC_ORIGIN` to `https://api.journiful.app`; when `MCP_ENABLED=true`, any
+active account with a verified phone and complete profile can connect, except
+numbers listed in `REVIEW_PHONES`. To roll back, set `MCP_ENABLED=false` and
+redeploy the API; this disables the MCP endpoint, OAuth discovery, and browser
+approval routes while retaining the production API. See [the deployment
+notes](DEPLOYMENT.md#journiful-mcp) for rollout and incident steps.

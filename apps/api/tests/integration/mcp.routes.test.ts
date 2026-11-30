@@ -1,10 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { env } from "@/config/env.js";
-import { users } from "@/db/schema/index.js";
+import { rateLimitEntries, trips, users } from "@/db/schema/index.js";
 import { buildTestApp } from "../helpers.js";
-import { createMcpTestAccount, mcpRequest, MCP_TEST_ORIGIN } from "../mcp-helpers.js";
+import { createMcpTestAccount, issueMcpTestToken, mcpRequest, MCP_TEST_ORIGIN } from "../mcp-helpers.js";
+import { UserService } from "@/services/user.service.js";
 
 let app: FastifyInstance | undefined;
 const originalEnv = { ...env };
@@ -28,6 +29,20 @@ describe("/mcp", () => {
     expect((await mcpRequest(app, "initialize")).statusCode).toBe(404);
     expect(
       (await app.inject("/.well-known/oauth-protected-resource/mcp")).statusCode,
+    ).toBe(404);
+    expect(
+      (await app.inject("/.well-known/oauth-authorization-server")).statusCode,
+    ).toBe(404);
+    expect((await app.inject("/mcp/oauth/authorize")).statusCode).toBe(404);
+    expect(
+      (await app.inject("/mcp/oauth/interaction/not-a-session/approve", {
+        method: "POST",
+        payload: "csrf=invalid",
+        headers: {
+          origin: MCP_TEST_ORIGIN,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+      })).statusCode,
     ).toBe(404);
   });
 
@@ -121,5 +136,79 @@ describe("/mcp", () => {
 
     await app.db.update(users).set({ status: "banned" }).where(eq(users.id, user.id));
     expect((await mcpRequest(app, "tools/list", { token })).statusCode).toBe(401);
+
+    await new UserService(app.db).deleteAccount(user.id);
+    expect((await mcpRequest(app, "tools/list", { token })).statusCode).toBe(401);
+  });
+
+  it("shares the 30 per minute write budget by account across clients and source addresses", async () => {
+    app = await buildTestApp();
+    const firstClient = await createMcpTestAccount(app);
+    const secondClient = await issueMcpTestToken(app, firstClient.user.id);
+    const otherAccount = await createMcpTestAccount(app);
+    const key = `mcp:write:${firstClient.user.id}`;
+    await app.db.insert(rateLimitEntries).values({
+      key,
+      count: 29,
+      expiresAt: new Date(Date.now() + 60_000),
+    }).onConflictDoUpdate({
+      target: rateLimitEntries.key,
+      set: { count: 29, expiresAt: new Date(Date.now() + 60_000) },
+    });
+
+    const firstWrite = await mcpRequest(app, "tools/call", {
+      token: firstClient.token,
+      remoteAddress: "198.51.100.10",
+      params: { name: "create_trip", arguments: { name: "Within budget", destination: "Lisbon", timezone: "UTC" } },
+    });
+    expect(firstWrite.json().result.isError).toBeUndefined();
+
+    const createTrip = vi.spyOn(app.tripService, "createTrip");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const exhausted = await mcpRequest(app, "tools/call", {
+        token: secondClient.token,
+        remoteAddress: "203.0.113.25",
+        params: { name: "create_trip", arguments: { name: "Must not exist", destination: "Paris", timezone: "UTC" } },
+      });
+      expect(exhausted.json().result).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: "MCP_WRITE_RATE_LIMITED", retryAfterSeconds: expect.any(Number) } },
+      });
+      expect(exhausted.json().result.structuredContent.error.retryAfterSeconds).toBeGreaterThan(0);
+      expect(exhausted.json().result.content[0].text).toContain("Try again in");
+      expect(createTrip).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await app.db.query.trips.findFirst({ where: eq(trips.name, "Must not exist") })).toBeUndefined();
+
+      const read = await mcpRequest(app, "tools/call", {
+        token: secondClient.token,
+        params: { name: "get_journiful_account", arguments: {} },
+      });
+      expect(read.json().result.isError).toBeUndefined();
+
+      const otherAccountWrite = await mcpRequest(app, "tools/call", {
+        token: otherAccount.token,
+        params: { name: "create_trip", arguments: { name: "Other account budget", destination: "Rome", timezone: "UTC" } },
+      });
+      expect(otherAccountWrite.json().result.isError).toBeUndefined();
+      expect((await app.db.query.rateLimitEntries.findFirst({ where: eq(rateLimitEntries.key, `mcp:write:${otherAccount.user.id}`) }))?.count).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+      createTrip.mockRestore();
+      await app.db.delete(rateLimitEntries).where(eq(rateLimitEntries.key, key));
+    }
+  });
+
+  it("does not spend the write budget for invalid tool input", async () => {
+    app = await buildTestApp();
+    const { token, user } = await createMcpTestAccount(app);
+    const invalid = await mcpRequest(app, "tools/call", {
+      token,
+      params: { name: "create_trip", arguments: { name: "", destination: "Lisbon", timezone: "UTC" } },
+    });
+    expect(invalid.json().result.isError).toBe(true);
+    expect(await app.db.query.rateLimitEntries.findFirst({ where: eq(rateLimitEntries.key, `mcp:write:${user.id}`) })).toBeUndefined();
   });
 });
