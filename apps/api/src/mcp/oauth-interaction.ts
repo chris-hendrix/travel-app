@@ -3,7 +3,6 @@ import { isIP } from "node:net";
 import { and, eq, gt, isNull, lte } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type Provider from "oidc-provider";
-import { parsePhoneNumberWithError } from "libphonenumber-js";
 import {
   completeProfileSchema,
   requestCodeSchema,
@@ -19,6 +18,7 @@ import {
 } from "@/db/schema/index.js";
 import { AccountLockedError, InvalidCodeError } from "@/errors.js";
 import {
+  normalizeVerificationPhone,
   smsRateLimitConfig,
   verifyCodeRateLimitConfig,
 } from "@/middleware/rate-limit.middleware.js";
@@ -531,24 +531,16 @@ export async function registerMcpOAuthInteraction(
         preValidation: withoutSqlParameters(async (request, reply) => {
           await preparePost(request, reply);
           const context = postContexts.get(request);
-          if (context?.state.phoneNumber)
-            request.body.phoneNumber = context.state.phoneNumber;
+          request.body.phoneNumber = context?.state.phoneNumber
+            ? context.state.phoneNumber
+            : normalizeVerificationPhone(request.body.phoneNumber?.trim() ?? "");
         }),
       },
       withoutSqlParameters(async (request, reply) => {
         const { interaction, state } = postContexts.get(request)!;
         if (state.userId) return restartMessage(reply);
-        const submittedPhone = request.body.phoneNumber?.trim() ?? "";
-        let phoneInput = submittedPhone;
-        if (!submittedPhone.startsWith("+")) {
-          try {
-            phoneInput = parsePhoneNumberWithError(submittedPhone, "US").number;
-          } catch {
-            // Keep the invalid input for the existing request schema's error path.
-          }
-        }
         const parsed = requestCodeSchema.safeParse({
-          phoneNumber: phoneInput,
+          phoneNumber: request.body.phoneNumber?.trim() ?? "",
           smsConsent: !!state.phoneNumber || request.body.smsConsent === "on",
         });
         const phone =

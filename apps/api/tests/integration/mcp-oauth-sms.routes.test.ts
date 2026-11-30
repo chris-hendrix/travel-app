@@ -422,6 +422,50 @@ describe("Journiful MCP SMS account linking", () => {
     expect(limit.statusCode).toBe(429);
   });
 
+  it("shares normalized send quotas across REST and MCP without charging verification", async () => {
+    const nationalPhone = `(${phoneNumber.slice(2, 5)}) ${phoneNumber.slice(5, 8)}-${phoneNumber.slice(8)}`;
+    const { interaction, csrf } = await start();
+
+    for (let index = 0; index < 3; index++) {
+      const sent = await app.inject({
+        method: "POST",
+        url: "/api/auth/request-code",
+        payload: { phoneNumber, smsConsent: true },
+      });
+      expect(sent.statusCode).toBe(200);
+    }
+
+    const firstMcpSend = await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber: nationalPhone,
+      smsConsent: "on",
+    });
+    expect(firstMcpSend.statusCode).toBe(303);
+
+    const invalidVerification = await request(
+      "POST",
+      `${interaction}/verify`,
+      { csrf, code: "000000" },
+    );
+    expect(invalidVerification.statusCode).toBe(400);
+    expect(checkCode).toHaveBeenCalledWith(phoneNumber, "000000");
+
+    const fifthSend = await app.inject({
+      method: "POST",
+      url: "/api/auth/request-code",
+      payload: { phoneNumber, smsConsent: true },
+    });
+    expect(fifthSend.statusCode).toBe(200);
+
+    const mcpResend = await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber,
+      smsConsent: "on",
+    });
+    expect(mcpResend.statusCode).toBe(429);
+    expect(app.verificationService.sendCode).toHaveBeenCalledTimes(5);
+  });
+
   it("shares the REST account lockout for the normalized phone", async () => {
     const { interaction, csrf } = await start();
     const formattedPhone = `${phoneNumber.slice(0, 5)}-${phoneNumber.slice(5)}`;

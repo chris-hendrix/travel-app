@@ -1,5 +1,6 @@
 import type { RateLimitOptions } from "@fastify/rate-limit";
 import type { FastifyRequest } from "fastify";
+import { parsePhoneNumberWithError } from "libphonenumber-js";
 import { validatePhoneNumber } from "@/utils/phone.js";
 
 /**
@@ -63,8 +64,14 @@ export function rateLimitAllowList(config: {
 }): string[] {
   return [
     ...(config.TRUST_PROXY ? [] : LOOPBACK),
+    ...(config.TRUST_PROXY
+      ? []
+      : LOOPBACK.flatMap((address) => [`sms:${address}`, `verify:${address}`])),
     ...(config.ENABLE_FIXED_VERIFICATION_CODE
-      ? config.RATE_LIMIT_EXEMPT_PHONES
+      ? config.RATE_LIMIT_EXEMPT_PHONES.flatMap((phone) => [
+          `sms:${phone}`,
+          `verify:${phone}`,
+        ])
       : []),
   ];
 }
@@ -73,8 +80,19 @@ export function rateLimitAllowList(config: {
 const LOOPBACK = ["127.0.0.1", "::1", "::ffff:127.0.0.1"];
 
 /** Key valid input on the same E.164 value used by SMS verification. */
-function normalizePhone(raw: string): string {
-  return validatePhoneNumber(raw).e164 ?? raw.replace(/[\s\-()]/g, "");
+export function normalizeVerificationPhone(raw: string): string {
+  const validated = validatePhoneNumber(raw);
+  if (validated.e164) return validated.e164;
+  // MCP's first submit accepts US national formatting. Normalize that input
+  // before the route limiter runs so it shares the REST E.164 quota.
+  if (!raw.startsWith("+")) {
+    try {
+      return parsePhoneNumberWithError(raw, "US").number;
+    } catch {
+      // Keep invalid values distinct only by their sanitized representation.
+    }
+  }
+  return raw.replace(/[\s\-()]/g, "");
 }
 
 /**
@@ -94,7 +112,7 @@ export const smsRateLimitConfig: RateLimitOptions = {
   hook: "preHandler",
   keyGenerator: (request: FastifyRequest) => {
     const { phoneNumber } = request.body as { phoneNumber?: string };
-    return phoneNumber ? normalizePhone(phoneNumber) : request.ip;
+    return `sms:${phoneNumber ? normalizeVerificationPhone(phoneNumber) : request.ip}`;
   },
   errorResponseBuilder: (_request, context) => {
     const error = new Error(
@@ -125,7 +143,7 @@ export const verifyCodeRateLimitConfig: RateLimitOptions = {
   hook: "preHandler", // body-keyed, see smsRateLimitConfig
   keyGenerator: (request: FastifyRequest) => {
     const { phoneNumber } = request.body as { phoneNumber?: string };
-    return phoneNumber ? normalizePhone(phoneNumber) : request.ip;
+    return `verify:${phoneNumber ? normalizeVerificationPhone(phoneNumber) : request.ip}`;
   },
   errorResponseBuilder: (_request, context) => {
     const error = new Error(
