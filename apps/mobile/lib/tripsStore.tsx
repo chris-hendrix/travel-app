@@ -297,8 +297,8 @@ export function TripsProvider({ children }: { children: ReactNode }) {
         ? {
             ...old,
             image: context.previousDetail.image,
-            photoSourceUri: context.previousDetail.photoSourceUri,
-            photoCredit: context.previousDetail.photoCredit,
+            photoSourceUri: context.previousDetail.photoSourceUri ?? null,
+            photoCredit: context.previousDetail.photoCredit ?? null,
           }
         : (old ?? context.previousDetail),
     );
@@ -308,8 +308,8 @@ export function TripsProvider({ children }: { children: ReactNode }) {
           ? {
               ...trip,
               image: context.previousListRow.image,
-              photoSourceUri: context.previousListRow.photoSourceUri,
-              photoCredit: context.previousListRow.photoCredit,
+              photoSourceUri: context.previousListRow.photoSourceUri ?? null,
+              photoCredit: context.previousListRow.photoCredit ?? null,
             }
           : trip,
       ),
