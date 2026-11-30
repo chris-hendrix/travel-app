@@ -145,7 +145,7 @@ function page(
   * { box-sizing: border-box; }
   html { min-height: 100%; color: #000; background: #f5eacc; font: 16px/1.55 system-ui, sans-serif; }
   body { min-height: 100vh; margin: 0; padding: 1rem; }
-  main { width: 100%; max-width: 34rem; margin: clamp(1rem, 8vh, 5rem) auto; padding: clamp(1.25rem, 5vw, 2.5rem); background: #fff; border: 2px solid #000; border-radius: 1.25rem; box-shadow: 8px 8px 0 #000; }
+  main { width: calc(100vw - 2rem); max-width: 34rem; margin: clamp(1rem, 8vh, 5rem) auto; padding: clamp(1.25rem, 5vw, 2.5rem); background: #fff; border: 2px solid #000; border-radius: 1.25rem; box-shadow: 8px 8px 0 #000; }
   .brand { display: flex; align-items: center; gap: .55rem; margin-bottom: 2rem; font-weight: 800; letter-spacing: -.03em; }
   .brand-mark { width: .8rem; height: .8rem; border: 2px solid #000; border-radius: 50%; background: #42d177; }
   h1 { margin: 0 0 .8rem; font-size: clamp(1.75rem, 6vw, 2.35rem); line-height: 1.05; letter-spacing: -.04em; }
