@@ -1,7 +1,9 @@
 import { createHmac, generateKeyPairSync } from "node:crypto";
+import { isIP } from "node:net";
 import { and, eq, isNull } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import Provider, { errors, interactionPolicy } from "oidc-provider";
+import { incrementRateLimitCounter } from "../db/rate-limit-counter.js";
 import { mcpPilotEnrollments, users } from "../db/schema/index.js";
 import { withoutQueryParameters } from "../plugins/query-logger.js";
 import { createOAuthAdapter } from "./oauth-adapter.js";
@@ -21,6 +23,42 @@ const loopback = new Set(["127.0.0.1", "[::1]"]);
 const loopbackAccess = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const accessTokenLifetime = 10 * 60;
 const grantLifetime = 30 * 24 * 60 * 60;
+const registrationSourceLimit = 12;
+const registrationSourceWindowMs = 5 * 60 * 1000;
+const registrationGlobalLimit = 500;
+const registrationGlobalWindowMs = 24 * 60 * 60 * 1000;
+
+function registrationSourceGroup(address: string) {
+  if (isIP(address) === 4) return address;
+  if (isIP(address) !== 6) return "unknown";
+
+  const normalized = address.toLowerCase().split("%", 1)[0]!;
+  const halves = normalized.split("::");
+  const expandV4 = (part: string) => {
+    if (!part.includes(".")) return [part];
+    const octets = part.split(".").map(Number);
+    return [
+      ((octets[0]! << 8) | octets[1]!).toString(16),
+      ((octets[2]! << 8) | octets[3]!).toString(16),
+    ];
+  };
+  const left = halves[0]
+    ? expandV4(halves[0]).flatMap((part) => part.split(":"))
+    : [];
+  const right = halves[1]
+    ? expandV4(halves[1]).flatMap((part) => part.split(":"))
+    : [];
+  const words =
+    halves.length === 1
+      ? left
+      : [...left, ...Array(8 - left.length - right.length).fill("0"), ...right];
+  return words
+    .slice(0, 4)
+    .map((word) =>
+      Number.parseInt(word || "0", 16).toString(16).padStart(4, "0"),
+    )
+    .join(":");
+}
 
 interface OAuthOptions {
   issuer: string;
@@ -297,6 +335,39 @@ export function registerMcpOAuth(
   async function handle(request: FastifyRequest, reply: FastifyReply) {
     if (!hasCanonicalOrigin(request))
       return reply.code(400).send({ error: "invalid_request" });
+    const localRegistrationExempt =
+      !options.production &&
+      !app.config?.TRUST_PROXY &&
+      loopbackAccess.has(request.ip);
+    if (
+      request.routeOptions.url === routes.registration &&
+      !localRegistrationExempt
+    ) {
+      const source = registrationSourceGroup(request.ip);
+      const sourceBudget = await incrementRateLimitCounter(
+        db,
+        `mcp-oauth:registration:source:${source}`,
+        registrationSourceWindowMs,
+      );
+      if (sourceBudget.current > registrationSourceLimit) {
+        return reply
+          .header("Retry-After", Math.ceil(sourceBudget.ttl / 1000))
+          .code(429)
+          .send({ error: "rate_limit_exceeded" });
+      }
+
+      const globalBudget = await incrementRateLimitCounter(
+        db,
+        "mcp-oauth:registration:global",
+        registrationGlobalWindowMs,
+      );
+      if (globalBudget.current > registrationGlobalLimit) {
+        return reply
+          .header("Retry-After", Math.ceil(globalBudget.ttl / 1000))
+          .code(429)
+          .send({ error: "rate_limit_exceeded" });
+      }
+    }
     if (request.routeOptions.url === routes.authorization) {
       const original = new URL(request.raw.url ?? routes.authorization, issuer);
       if (!original.searchParams.has("scope"))
