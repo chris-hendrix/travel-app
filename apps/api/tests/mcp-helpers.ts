@@ -11,6 +11,7 @@ interface McpRequestOptions {
   token?: string;
   params?: Record<string, unknown>;
   headers?: Record<string, string>;
+  remoteAddress?: string;
 }
 
 export function mcpRequest(app: FastifyInstance, method: string, options: McpRequestOptions = {}) {
@@ -21,6 +22,7 @@ export function mcpRequest(app: FastifyInstance, method: string, options: McpReq
   return app.inject({
     method: "POST",
     url: "/mcp",
+    ...(options.remoteAddress ? { remoteAddress: options.remoteAddress } : {}),
     headers: {
       host: MCP_TEST_HOST,
       accept: "application/json, text/event-stream",

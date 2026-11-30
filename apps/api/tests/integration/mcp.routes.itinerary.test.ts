@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { env } from "@/config/env.js";
-import { invitations, members, mcpWriteProposals, trips, userBlocks } from "@/db/schema/index.js";
+import { invitations, members, mcpWriteProposals, rateLimitEntries, trips, userBlocks } from "@/db/schema/index.js";
 import { InvitationService } from "@/services/invitation.service.js";
 import { incrementRateLimitCounter } from "@/db/rate-limit-counter.js";
 import { buildTestApp } from "../helpers.js";
@@ -374,6 +374,14 @@ describe("MCP itinerary, travel, and place tools", () => {
 
     const key = `invitation:recipient:${createHash("sha256").update(phoneNumber).digest("hex")}`;
     for (let i = 0; i < 3; i++) await incrementRateLimitCounter(app.db, key, 24 * 60 * 60 * 1000);
+    await app.db.insert(rateLimitEntries).values({
+      key: `mcp:write:${organizer.user.id}`,
+      count: 0,
+      expiresAt: new Date(Date.now() + 60_000),
+    }).onConflictDoUpdate({
+      target: rateLimitEntries.key,
+      set: { count: 0, expiresAt: new Date(Date.now() + 60_000) },
+    });
     const originalService = app.invitationService;
     const insert = vi.fn();
     app.invitationService = new InvitationService(
