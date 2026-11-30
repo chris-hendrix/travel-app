@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { and, eq, gt, isNull, lte } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type Provider from "oidc-provider";
+import { parsePhoneNumberWithError } from "libphonenumber-js";
 import {
   completeProfileSchema,
   requestCodeSchema,
@@ -140,20 +141,34 @@ function page(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} · Journiful</title>
 <style>
+  :root { color-scheme: light; }
   * { box-sizing: border-box; }
-  html { color: #18344b; background: #f5f5ee; font: 1rem/1.5 system-ui, sans-serif; }
-  main { max-width: 31rem; margin: 8vh auto; padding: 1.5rem; }
-  h1 { line-height: 1.1; }
-  form { margin-block: 1rem; }
-  label, input:not([type="checkbox"]) { display: block; }
-  input:not([type="checkbox"]) { width: 100%; padding: .7rem; margin: .4rem 0 1rem; }
-  button { display: inline-block; font: inherit; padding: .55rem 1rem; border-radius: .55rem; color: #fff; background: #174f7b; border: 1px solid #174f7b; cursor: pointer; }
-  button.secondary { color: #174f7b; background: transparent; }
-  a { color: #174f7b; }
-  [role="alert"] { color: #912f36; }
-  .actions { display: flex; flex-wrap: wrap; gap: .7rem; }
+  html { min-height: 100%; color: #000; background: #f5eacc; font: 16px/1.55 system-ui, sans-serif; }
+  body { min-height: 100vh; margin: 0; padding: 1rem; }
+  main { width: calc(100vw - 2rem); max-width: 34rem; margin: clamp(1rem, 8vh, 5rem) auto; padding: clamp(1.25rem, 5vw, 2.5rem); background: #fff; border: 2px solid #000; border-radius: 1.25rem; box-shadow: 8px 8px 0 #000; }
+  .brand { display: flex; align-items: center; gap: .55rem; margin-bottom: 2rem; font-weight: 800; letter-spacing: -.03em; }
+  .brand-mark { width: .8rem; height: .8rem; border: 2px solid #000; border-radius: 50%; background: #42d177; }
+  h1 { margin: 0 0 .8rem; font-size: clamp(1.75rem, 6vw, 2.35rem); line-height: 1.05; letter-spacing: -.04em; }
+  p { margin: .6rem 0 1rem; }
+  form { margin-block: 1.5rem 0; }
+  label { display: block; margin-bottom: .45rem; font-weight: 700; }
+  input:not([type="checkbox"]), select { min-height: 3.25rem; padding: .7rem .8rem; color: #000; background: #fff; border: 2px solid #000; border-radius: .55rem; font: inherit; }
+  input:not([type="checkbox"]) { display: block; width: 100%; margin: .4rem 0 1rem; }
+  input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible { outline: 3px solid #0051f3; outline-offset: 3px; }
+  .hint { margin: -.45rem 0 1.1rem; color: #454545; font-size: .9rem; }
+  .consent { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); align-items: start; gap: .7rem; margin: 1.1rem 0; font-weight: 400; }
+  .consent input { width: 1.25rem; height: 1.25rem; margin: .2rem 0 0; accent-color: #42d177; }
+  button { min-height: 2.9rem; display: inline-flex; align-items: center; justify-content: center; padding: .65rem 1rem; border: 2px solid #000; border-radius: .6rem; color: #000; background: #42d177; font: inherit; font-weight: 750; cursor: pointer; }
+  button:hover { background: #35bd68; }
+  button.secondary { color: #000; background: #fff; }
+  button.secondary:hover { background: #e2ded5; }
+  a { color: #0051f3; text-underline-offset: .18em; }
+  [role="alert"] { margin: 1rem 0; padding: .7rem .85rem; color: #842016; background: #fff0ed; border-left: 4px solid #b8271a; }
+  .actions { display: flex; flex-wrap: wrap; gap: .65rem; }
+  .code { font-size: 1.35rem !important; font-weight: 750; letter-spacing: .3em; text-align: center; }
+  @media (max-width: 30rem) { .actions > * { flex: 1 1 100%; } }
 </style></head>
-<body><main><h1>${escapeHtml(title)}</h1>${body}</main></body></html>`,
+<body><main><div class="brand"><span class="brand-mark" aria-hidden="true"></span>Journiful</div><h1>${escapeHtml(title)}</h1>${body}</main></body></html>`,
     );
 }
 
@@ -351,14 +366,14 @@ export async function registerMcpOAuthInteraction(
           reply,
           "Connect Journiful",
           `
-          <p>Sign in or create an account to connect to ${clientName}.</p>${alert}
+          <p>Sign in or create an account to connect to ${clientName}. We’ll text you a one-time code.</p>${alert}
           <form method="post" action="${action}/sms">
             ${csrf}
-            <label>Phone number
-              <input name="phoneNumber" type="tel" autocomplete="tel" placeholder="+1 415 555 0123"
-                required maxlength="20">
-            </label>
-            <label>
+            <label for="phoneNumber">Phone number</label>
+            <input id="phoneNumber" name="phoneNumber" type="tel" autocomplete="tel" inputmode="tel"
+              placeholder="(555) 123-4567" required maxlength="20" autofocus>
+            <p class="hint">In the US, ten digits is enough. Anywhere else, start with + and the country code.</p>
+            <label class="consent">
               <input type="checkbox" name="smsConsent" required>
               I agree to receive text messages from Journiful: a one-time code now, and trip
               updates, event reminders and invites after that. Message frequency varies.
@@ -380,9 +395,9 @@ export async function registerMcpOAuthInteraction(
           <p>Enter the code sent to the number ending in ${escapeHtml(state.phoneNumber.slice(-4))}.</p>${alert}
           <form method="post" action="${action}/verify">
             ${csrf}
-            <label>Verification code
+            <label for="verificationCode">Verification code
               <input name="code" autocomplete="one-time-code" inputmode="numeric"
-                required pattern="[0-9]{6}" minlength="6" maxlength="6">
+                id="verificationCode" class="code" required pattern="[0-9]{6}" minlength="6" maxlength="6">
             </label>
             <button>Verify code</button>
           </form>
@@ -523,8 +538,17 @@ export async function registerMcpOAuthInteraction(
       withoutSqlParameters(async (request, reply) => {
         const { interaction, state } = postContexts.get(request)!;
         if (state.userId) return restartMessage(reply);
+        const submittedPhone = request.body.phoneNumber?.trim() ?? "";
+        let phoneInput = submittedPhone;
+        if (!submittedPhone.startsWith("+")) {
+          try {
+            phoneInput = parsePhoneNumberWithError(submittedPhone, "US").number;
+          } catch {
+            // Keep the invalid input for the existing request schema's error path.
+          }
+        }
         const parsed = requestCodeSchema.safeParse({
-          phoneNumber: request.body.phoneNumber,
+          phoneNumber: phoneInput,
           smsConsent: !!state.phoneNumber || request.body.smsConsent === "on",
         });
         const phone =
