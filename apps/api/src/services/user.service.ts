@@ -2,14 +2,13 @@ import {
   users,
   invitations,
   pushSubscriptions,
-  mcpPilotEnrollments,
   mcpOAuthBrowserStates,
   type User,
 } from "@/db/schema/index.js";
 import type { AppDatabase } from "@/types/index.js";
 import { isPhoneTombstone } from "@/lib/phone-visibility.js";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
-import { lockMcpEnrollmentPhone } from "@/db/mcp-enrollment-lock.js";
+import { lockPhoneAccount } from "@/db/phone-account-lock.js";
 import { revokeMcpAccountInTransaction } from "@/mcp/revoke-account.js";
 import { withoutQueryParameters } from "@/plugins/query-logger.js";
 import { UserNotFoundError } from "../errors.js";
@@ -71,7 +70,7 @@ export class UserService implements IUserService {
         throw new UserNotFoundError();
       }
       if (!isPhoneTombstone(releasedNumber)) {
-        await lockMcpEnrollmentPhone(tx, releasedNumber);
+        await lockPhoneAccount(tx, releasedNumber);
         // Another deletion may have released the number while we waited.
         releasedNumber = await readPhone();
         if (!releasedNumber) throw new UserNotFoundError();
@@ -85,19 +84,11 @@ export class UserService implements IUserService {
         .delete(pushSubscriptions)
         .where(eq(pushSubscriptions.userId, userId));
       // Match verified sessions and abandoned states for the number the account is releasing.
-      // Browser interaction states precede enrollment rows in the OAuth lock order.
       await tx.delete(mcpOAuthBrowserStates).where(or(
         eq(mcpOAuthBrowserStates.userId, userId),
         liveNumber === undefined ? undefined : and(
           isNull(mcpOAuthBrowserStates.userId),
           eq(mcpOAuthBrowserStates.phoneNumber, liveNumber),
-        ),
-      ));
-      await tx.delete(mcpPilotEnrollments).where(or(
-        eq(mcpPilotEnrollments.userId, userId),
-        liveNumber === undefined ? undefined : and(
-          isNull(mcpPilotEnrollments.userId),
-          eq(mcpPilotEnrollments.phoneNumber, liveNumber),
         ),
       ));
       await revokeMcpAccountInTransaction(tx, null, userId);

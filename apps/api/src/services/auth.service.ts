@@ -113,7 +113,7 @@ const MAX_FAILED_ATTEMPTS = 5;
 /** Duration of account lockout in minutes after exceeding max failed attempts */
 export const LOCKOUT_DURATION_MINUTES = 15;
 
-/** Also usable within an enrollment transaction after SMS verification. */
+/** Also usable within the verified-phone binding transaction. */
 export async function getOrCreatePhoneUser(
   db: Pick<AppDatabase, "select" | "insert">,
   phoneNumber: string,

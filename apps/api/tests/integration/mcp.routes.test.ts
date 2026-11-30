@@ -5,6 +5,7 @@ import { env } from "@/config/env.js";
 import { rateLimitEntries, trips, users } from "@/db/schema/index.js";
 import { buildTestApp } from "../helpers.js";
 import { createMcpTestAccount, issueMcpTestToken, mcpRequest, MCP_TEST_ORIGIN } from "../mcp-helpers.js";
+import { UserService } from "@/services/user.service.js";
 
 let app: FastifyInstance | undefined;
 const originalEnv = { ...env };
@@ -28,6 +29,20 @@ describe("/mcp", () => {
     expect((await mcpRequest(app, "initialize")).statusCode).toBe(404);
     expect(
       (await app.inject("/.well-known/oauth-protected-resource/mcp")).statusCode,
+    ).toBe(404);
+    expect(
+      (await app.inject("/.well-known/oauth-authorization-server")).statusCode,
+    ).toBe(404);
+    expect((await app.inject("/mcp/oauth/authorize")).statusCode).toBe(404);
+    expect(
+      (await app.inject("/mcp/oauth/interaction/not-a-session/approve", {
+        method: "POST",
+        payload: "csrf=invalid",
+        headers: {
+          origin: MCP_TEST_ORIGIN,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+      })).statusCode,
     ).toBe(404);
   });
 
@@ -120,6 +135,9 @@ describe("/mcp", () => {
     expect((await mcpRequest(app, "tools/list", { token })).statusCode).toBe(401);
 
     await app.db.update(users).set({ status: "banned" }).where(eq(users.id, user.id));
+    expect((await mcpRequest(app, "tools/list", { token })).statusCode).toBe(401);
+
+    await new UserService(app.db).deleteAccount(user.id);
     expect((await mcpRequest(app, "tools/list", { token })).statusCode).toBe(401);
   });
 

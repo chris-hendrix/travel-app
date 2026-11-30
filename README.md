@@ -48,7 +48,7 @@ Requires **Node.js 22+**, **pnpm 10+**, and **Docker** with Compose v2.
 - [AGENTS.md](AGENTS.md) — Project conventions, dev workflow, and constraints (read this first when contributing)
 - [DEPLOYMENT.md](DEPLOYMENT.md) — Railway topology and production deploy
 
-## Journiful MCP private pilot
+## Journiful MCP
 
 The API can expose Journiful as a Streamable HTTP MCP server at `/mcp`. It is
 disabled by default. In local development, set `MCP_ENABLED=true` and
@@ -61,9 +61,10 @@ codex mcp login journiful-local
 codex mcp list
 ```
 
-OAuth opens Journiful's phone sign-in or signup flow. Use the test code
-`123456` only with local mock SMS accounts. The account must have a complete
-profile. The server provides trip, event, stay, travel, and saved-place tools;
+OAuth opens Journiful's phone sign-in or signup flow. In production, any active
+account with a verified phone and complete profile can connect, except numbers
+listed in `REVIEW_PHONES`; local mock SMS accounts use the test code `123456`.
+The server provides trip, event, stay, travel, and saved-place tools;
 organizers can propose reservation imports and invitations, and cancellation
 requires approval in the Journiful browser before the MCP client applies it.
 At connection time, review the named client's read or write access and callback
@@ -123,7 +124,9 @@ The flight lookup is also called once and reports whether the configured
 provider found a flight, returned no match, or was unavailable. Local test
 accounts and trip data stay in the local database; production is never used.
 
-Production is a separate, opt-in pilot. Keep `MCP_ENABLED=false` until the
-private pilot is explicitly approved. Configure the API's `MCP_PUBLIC_ORIGIN`
-as `https://api.journiful.app`, enroll each phone using the operator command,
-then enable MCP. See [the rollout and rollback notes](DEPLOYMENT.md#journiful-mcp-private-pilot).
+Production availability is controlled by `MCP_ENABLED`. Set the API's
+`MCP_PUBLIC_ORIGIN` to `https://api.journiful.app`; when `MCP_ENABLED=true`, any
+active account with a verified phone and complete profile can connect, except
+numbers listed in `REVIEW_PHONES`. Setting
+`MCP_ENABLED=false` and redeploying disables the MCP endpoint, OAuth discovery,
+and browser approval routes. See [the deployment notes](DEPLOYMENT.md#journiful-mcp).

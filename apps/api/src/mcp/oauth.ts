@@ -4,7 +4,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import Provider, { errors, interactionPolicy } from "oidc-provider";
 import { incrementRateLimitCounter } from "../db/rate-limit-counter.js";
-import { mcpPilotEnrollments, users } from "../db/schema/index.js";
+import { users } from "../db/schema/index.js";
 import { withoutQueryParameters } from "../plugins/query-logger.js";
 import { createOAuthAdapter } from "./oauth-adapter.js";
 
@@ -146,10 +146,8 @@ export function registerMcpOAuth(
       .select({
         displayName: users.displayName,
         phoneNumber: users.phoneNumber,
-        enrolledUserId: mcpPilotEnrollments.userId,
       })
       .from(users)
-      .leftJoin(mcpPilotEnrollments, eq(mcpPilotEnrollments.userId, users.id))
       .where(
         and(
           eq(users.id, userId),
@@ -161,8 +159,7 @@ export function registerMcpOAuth(
     const allowed =
       !!account?.displayName.trim() &&
       (!options.production ||
-        (account.enrolledUserId === userId &&
-          !reviewPhones.has(account.phoneNumber)));
+        !reviewPhones.has(account.phoneNumber));
     return allowed ? account : undefined;
   }
 

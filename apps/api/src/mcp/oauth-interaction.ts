@@ -12,8 +12,6 @@ import { primaryOrigin } from "@/config/env.js";
 import { incrementRateLimitCounter } from "@/db/rate-limit-counter.js";
 import {
   mcpOAuthBrowserStates,
-  mcpPilotEnrollments,
-  users,
   type User,
 } from "@/db/schema/index.js";
 import { AccountLockedError, InvalidCodeError } from "@/errors.js";
@@ -31,6 +29,7 @@ import { auditLog } from "@/utils/audit.js";
 import { validatePhoneNumber } from "@/utils/phone.js";
 import type { AppDatabase } from "@/types/index.js";
 import { withoutQueryParameters } from "@/plugins/query-logger.js";
+import { lockPhoneAccount } from "@/db/phone-account-lock.js";
 
 const MCP_SMS_WINDOW_MS = 60 * 60 * 1000;
 const MCP_SMS_SOURCE_MAX = 20;
@@ -107,7 +106,7 @@ interface OAuthInteractionOptions {
 }
 
 const route = "/mcp/oauth/interaction/:uid";
-const pilotDenied = "This phone is outside the Journiful private pilot.";
+const accountUnavailable = "This Journiful account can't connect right now.";
 
 function escapeHtml(value: string): string {
   return value
@@ -195,7 +194,6 @@ async function bindVerifiedUser(
   app: FastifyInstance,
   state: BrowserState,
   phone: string,
-  production: boolean,
 ): Promise<User | null | undefined> {
   const pending = and(
     stateMatches(state),
@@ -204,6 +202,9 @@ async function bindVerifiedUser(
   );
 
   return app.db.transaction(async (tx) => {
+    // Deletion uses the same phone-first order before it clears browser states.
+    // This keeps a recycled number from binding against the account being deleted.
+    await lockPhoneAccount(tx, phone);
     // A concurrent reset, verify, or expiry may have invalidated this step.
     const [current] = await tx
       .select({ uid: mcpOAuthBrowserStates.uid })
@@ -212,36 +213,8 @@ async function bindVerifiedUser(
       .for("update");
     if (!current) return undefined;
 
-    let linkedUserId: string | null = null;
-    if (production) {
-      // A row linked once authorizes only that account, even if the phone
-      // is recycled. Lock it before onboarding can create or bind a user.
-      const [enrollment] = await tx
-        .select({ userId: mcpPilotEnrollments.userId })
-        .from(mcpPilotEnrollments)
-        .where(eq(mcpPilotEnrollments.phoneNumber, phone))
-        .for("update");
-      if (!enrollment) return null;
-      linkedUserId = enrollment.userId;
-    }
-
-    const account = linkedUserId
-      ? (
-          await tx
-            .select()
-            .from(users)
-            .where(
-              and(eq(users.id, linkedUserId), eq(users.phoneNumber, phone)),
-            )
-        )[0]
-      : await getOrCreatePhoneUser(tx, phone);
+    const account = await getOrCreatePhoneUser(tx, phone);
     if (!availableUser(account)) return null;
-    if (production && !linkedUserId) {
-      await tx
-        .update(mcpPilotEnrollments)
-        .set({ userId: account.id })
-        .where(eq(mcpPilotEnrollments.phoneNumber, phone));
-    }
     await tx
       .update(mcpOAuthBrowserStates)
       .set({ userId: account.id })
@@ -331,13 +304,6 @@ export async function registerMcpOAuthInteraction(
       if (!state.userId) return null;
       const user = await app.authService.getUserById(state.userId);
       if (!availableUser(user) || isReviewPhone(user.phoneNumber)) return null;
-      if (oauth.production) {
-        const [enrolled] = await app.db
-          .select({ userId: mcpPilotEnrollments.userId })
-          .from(mcpPilotEnrollments)
-          .where(eq(mcpPilotEnrollments.userId, user.id));
-        if (!enrolled) return null;
-      }
       return user;
     }
 
@@ -415,7 +381,7 @@ export async function registerMcpOAuthInteraction(
         return page(
           reply,
           "Connection unavailable",
-          `<p>${pilotDenied}</p>`,
+          `<p>${accountUnavailable}</p>`,
           403,
         );
       if (!user.displayName.trim()) {
@@ -555,7 +521,7 @@ export async function registerMcpOAuthInteraction(
         }
         if (isReviewPhone(phone)) {
           return view(reply, interaction, state, {
-            message: pilotDenied,
+            message: accountUnavailable,
             status: 403,
           });
         }
@@ -614,7 +580,7 @@ export async function registerMcpOAuthInteraction(
         }
         if (isReviewPhone(state.phoneNumber)) {
           return view(reply, interaction, state, {
-            message: pilotDenied,
+            message: accountUnavailable,
             status: 403,
           });
         }
@@ -645,12 +611,11 @@ export async function registerMcpOAuthInteraction(
           app,
           state,
           state.phoneNumber,
-          oauth.production,
         );
         if (user === undefined) return restartMessage(reply);
         if (!user) {
           return view(reply, interaction, state, {
-            message: pilotDenied,
+            message: accountUnavailable,
             status: 403,
           });
         }

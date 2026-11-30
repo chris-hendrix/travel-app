@@ -158,26 +158,26 @@ done.
 | `EXPOSE_ERROR_DETAILS` | `false` (prod) |                                             |
 | `LOG_LEVEL`            | `info`         |                                             |
 
-#### Journiful MCP private pilot
+#### Journiful MCP
 
 The `/mcp` Streamable HTTP endpoint and its OAuth routes are not mounted unless
-`MCP_ENABLED=true`. Leave it `false` for ordinary deployments and migrations.
-Before a separately approved pilot rollout, set:
+`MCP_ENABLED=true`. When enabled, any active account with a verified phone and
+complete profile can connect, except numbers listed in `REVIEW_PHONES`.
+Configure:
 
 | Variable | Production value | Notes |
 | --- | --- | --- |
 | `MCP_ENABLED` | `true` | Enables MCP, OAuth, and browser approval routes. Default is off. |
 | `MCP_PUBLIC_ORIGIN` | `https://api.journiful.app` | Canonical OAuth issuer and resource origin; HTTPS required in production. |
 
-Enroll a tester only after agreeing on the account with them. From the API
-service environment, use `pnpm mcp:admin enroll +1...`. Remove an account with
-`pnpm mcp:admin remove +1...`; revoke a grant with
-`pnpm mcp:admin revoke <journiful-user-uuid>`. Removal revokes its grants.
+Operator access revocation remains available with
+`pnpm mcp:admin revoke <journiful-user-uuid>` from the API service environment.
 
-To roll back, set `MCP_ENABLED=false` and redeploy the API. The endpoint and
-approval routes then return 404. Remove pilot enrollments or revoke grants if
-the rollout is ending. The merge-triggered deployment is not approval to
-enable this flag; pilot enablement remains a separate operator action.
+To roll back, set `MCP_ENABLED=false` and redeploy the API. The MCP endpoint,
+OAuth discovery, and browser approval routes then return 404. Revoke affected
+accounts' grants with the operator command if an incident requires it. The
+legacy enrollment table remains until its separately scheduled cleanup
+migration.
 
 ### Web Service (Expo web export)
 

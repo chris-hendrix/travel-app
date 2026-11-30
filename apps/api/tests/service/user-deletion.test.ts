@@ -16,7 +16,6 @@ import {
 } from "@/db/schema/index.js";
 import { eq } from "drizzle-orm";
 import { UserService, DELETED_DISPLAY_NAME } from "@/services/user.service.js";
-import { manageMcpPilot } from "@/mcp/pilot-access.js";
 import { generateUniquePhone } from "../test-utils.js";
 
 /**
@@ -143,7 +142,7 @@ describe("user.service deleteAccount (Task 26)", () => {
     expect(row.deletedAt).toBeInstanceOf(Date);
   });
 
-  it("unlinks pilot enrollment and revokes MCP grants when the account is deleted", async () => {
+  it("keeps the legacy enrollment row untouched and revokes MCP grants", async () => {
     await db.insert(mcpPilotEnrollments).values({ phoneNumber: phone, userId });
     await db.insert(mcpOAuthRecords).values({
       issuer: "https://mcp-test.journiful.app",
@@ -155,40 +154,11 @@ describe("user.service deleteAccount (Task 26)", () => {
 
     await userService.deleteAccount(userId);
 
-    expect(await db.query.mcpPilotEnrollments.findFirst({ where: eq(mcpPilotEnrollments.phoneNumber, phone) })).toBeUndefined();
+    expect(await db.query.mcpPilotEnrollments.findFirst({ where: eq(mcpPilotEnrollments.phoneNumber, phone) })).toMatchObject({ userId });
     expect(await db.query.mcpOAuthRecords.findFirst({ where: eq(mcpOAuthRecords.userId, userId) })).toBeUndefined();
   });
 
-  it("binds operator enrollment to the account that owns the phone", async () => {
-    await db.insert(mcpPilotEnrollments).values({ phoneNumber: phone });
-    await manageMcpPilot(db, "https://mcp-test.journiful.app", { operation: "enroll", phone });
-    const bound = await db.query.mcpPilotEnrollments.findFirst({ where: eq(mcpPilotEnrollments.phoneNumber, phone) });
-    expect(bound?.userId).toBe(userId);
-  });
-
-  it("removes an operator enrollment and its MCP grants together", async () => {
-    const issuer = "https://mcp-test.journiful.app";
-    await db.insert(mcpPilotEnrollments).values({ phoneNumber: phone, userId });
-    await db.insert(mcpOAuthRecords).values({
-      issuer,
-      model: "Grant",
-      key: `pilot-removal-${userId}`,
-      payload: {} as never,
-      userId,
-    });
-
-    await manageMcpPilot(db, issuer, { operation: "remove", phone });
-
-    expect(await db.query.mcpPilotEnrollments.findFirst({
-      where: eq(mcpPilotEnrollments.phoneNumber, phone),
-    })).toBeUndefined();
-    expect(await db.query.mcpOAuthRecords.findFirst({
-      where: eq(mcpOAuthRecords.userId, userId),
-    })).toBeUndefined();
-  });
-
-  it("clears an unbound pilot enrollment and abandoned OAuth state when releasing a phone", async () => {
-    await db.insert(mcpPilotEnrollments).values({ phoneNumber: phone });
+  it("clears abandoned OAuth state when releasing a phone", async () => {
     const uid = `abandoned-${userId}`;
     await db.insert(mcpOAuthBrowserStates).values({
       uid,
@@ -200,7 +170,6 @@ describe("user.service deleteAccount (Task 26)", () => {
     await userService.deleteAccount(userId);
     const [nextAccount] = await db.insert(users).values({ phoneNumber: phone, displayName: "New owner" }).returning();
     expect(nextAccount?.id).not.toBe(userId);
-    expect(await db.query.mcpPilotEnrollments.findFirst({ where: eq(mcpPilotEnrollments.phoneNumber, phone) })).toBeUndefined();
     expect(await db.query.mcpOAuthBrowserStates.findFirst({ where: eq(mcpOAuthBrowserStates.uid, uid) })).toBeUndefined();
   });
 
