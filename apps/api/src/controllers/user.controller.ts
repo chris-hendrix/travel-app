@@ -4,12 +4,56 @@ import type {
   DeleteAccountInput,
 } from "@journiful/shared/schemas";
 import { InvalidFileTypeError, FileTooLargeError } from "../errors.js";
+import { revokeMcpAccount } from "../mcp/revoke-account.js";
 
 /**
  * User Controller
  * Handles user profile management HTTP requests
  */
 export const userController = {
+  /**
+   * Revoke all MCP grants and pending browser/write approvals for the
+   * authenticated account. MCP access tokens are intentionally not accepted.
+   */
+  async disconnectMcp(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<void> {
+    if (request.user.impersonating) {
+      return reply.status(403).send({
+        success: false,
+        error: { code: "FORBIDDEN", message: "Stop impersonating to disconnect MCP" },
+      });
+    }
+
+    // A browser may send the session cookie automatically. Reject a supplied
+    // cross-origin Origin; native app requests have no Origin and use the
+    // Journiful bearer session established by the app.
+    const origin = request.headers.origin;
+    if (origin) {
+      const allowed = request.server.config.FRONTEND_URL.split(",").some((item) => {
+        try {
+          return new URL(item.trim()).origin === origin;
+        } catch {
+          return false;
+        }
+      });
+      if (!allowed) {
+        return reply.status(403).send({
+          success: false,
+          error: { code: "FORBIDDEN", message: "Request origin is not allowed" },
+        });
+      }
+    }
+
+    await revokeMcpAccount(
+      request.server.db,
+      request.server.mcpOAuth?.issuer ?? null,
+      request.user.sub,
+    );
+    return reply.status(200).send({ success: true });
+  },
+
   /**
    * Update profile endpoint
    * Updates the authenticated user's profile information

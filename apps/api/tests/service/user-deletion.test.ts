@@ -166,6 +166,27 @@ describe("user.service deleteAccount (Task 26)", () => {
     expect(bound?.userId).toBe(userId);
   });
 
+  it("removes an operator enrollment and its MCP grants together", async () => {
+    const issuer = "https://mcp-test.journiful.app";
+    await db.insert(mcpPilotEnrollments).values({ phoneNumber: phone, userId });
+    await db.insert(mcpOAuthRecords).values({
+      issuer,
+      model: "Grant",
+      key: `pilot-removal-${userId}`,
+      payload: {} as never,
+      userId,
+    });
+
+    await manageMcpPilot(db, issuer, { operation: "remove", phone });
+
+    expect(await db.query.mcpPilotEnrollments.findFirst({
+      where: eq(mcpPilotEnrollments.phoneNumber, phone),
+    })).toBeUndefined();
+    expect(await db.query.mcpOAuthRecords.findFirst({
+      where: eq(mcpOAuthRecords.userId, userId),
+    })).toBeUndefined();
+  });
+
   it("clears an unbound pilot enrollment and abandoned OAuth state when releasing a phone", async () => {
     await db.insert(mcpPilotEnrollments).values({ phoneNumber: phone });
     const uid = `abandoned-${userId}`;

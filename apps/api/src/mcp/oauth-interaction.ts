@@ -714,13 +714,13 @@ export async function registerMcpOAuthInteraction(
           const { interaction, state } = postContexts.get(request)!;
           const user = await getActiveUser(state);
           if (!user?.displayName.trim()) return restartMessage(reply);
-          const [consumed] = await app.db
-            .delete(mcpOAuthBrowserStates)
-            .where(stateMatches(state))
-            .returning({ uid: mcpOAuthBrowserStates.uid });
-          if (!consumed) return restartMessage(reply);
 
           if (decision === "decline") {
+            const [consumed] = await app.db
+              .delete(mcpOAuthBrowserStates)
+              .where(stateMatches(state))
+              .returning({ uid: mcpOAuthBrowserStates.uid });
+            if (!consumed) return restartMessage(reply);
             const location = await oauth.provider.interactionResult(
               request.raw,
               reply.raw,
@@ -742,6 +742,18 @@ export async function registerMcpOAuthInteraction(
             String(interaction.params.scope),
           );
           const grantId = await grant.save();
+          // Persist the grant before consuming the browser state. Disconnect
+          // deletes the state and all grants in one transaction. If it wins
+          // this race, this conditional consume fails and we remove the grant
+          // we just wrote; if approval wins, disconnect sees and removes it.
+          const [consumed] = await app.db
+            .delete(mcpOAuthBrowserStates)
+            .where(stateMatches(state))
+            .returning({ uid: mcpOAuthBrowserStates.uid });
+          if (!consumed) {
+            await oauth.provider.Grant.find(grantId).then((saved) => saved?.destroy());
+            return restartMessage(reply);
+          }
           const location = await oauth.provider.interactionResult(
             request.raw,
             reply.raw,

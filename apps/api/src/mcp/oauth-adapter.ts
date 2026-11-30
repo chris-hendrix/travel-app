@@ -85,6 +85,23 @@ export function createOAuthAdapter(db: FastifyInstance["db"], issuer: string) {
             ],
             set: record,
           });
+        if (isBearer && payload.grantId) {
+          // A refresh can load its grant before disconnect deletes it, then
+          // write a rotated token after the disconnect transaction commits.
+          // Check after the write as well: if the grant vanished in that
+          // window, discard the newly stored credential. A disconnect that
+          // starts after this check deletes both rows through grant ownership.
+          const [grant] = await db
+            .select({ key: mcpOAuthRecords.key })
+            .from(mcpOAuthRecords)
+            .where(and(
+              eq(mcpOAuthRecords.issuer, issuer),
+              eq(mcpOAuthRecords.model, "Grant"),
+              eq(mcpOAuthRecords.key, payload.grantId),
+            ))
+            .limit(1);
+          if (!grant) await db.delete(mcpOAuthRecords).where(matchId(id));
+        }
       },
       find: (id) => find(eq(mcpOAuthRecords.key, key(id)), id),
       findByUid: (uid) => find(eq(mcpOAuthRecords.uid, uid)),

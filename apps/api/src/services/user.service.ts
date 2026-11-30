@@ -4,14 +4,13 @@ import {
   pushSubscriptions,
   mcpPilotEnrollments,
   mcpOAuthBrowserStates,
-  mcpOAuthRecords,
-  mcpWriteProposals,
   type User,
 } from "@/db/schema/index.js";
 import type { AppDatabase } from "@/types/index.js";
 import { isPhoneTombstone } from "@/lib/phone-visibility.js";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { lockMcpEnrollmentPhone } from "@/db/mcp-enrollment-lock.js";
+import { revokeMcpAccountInTransaction } from "@/mcp/revoke-account.js";
 import { withoutQueryParameters } from "@/plugins/query-logger.js";
 import { UserNotFoundError } from "../errors.js";
 
@@ -101,8 +100,7 @@ export class UserService implements IUserService {
           eq(mcpPilotEnrollments.phoneNumber, liveNumber),
         ),
       ));
-      await tx.delete(mcpOAuthRecords).where(eq(mcpOAuthRecords.userId, userId));
-      await tx.delete(mcpWriteProposals).where(eq(mcpWriteProposals.actorId, userId));
+      await revokeMcpAccountInTransaction(tx, null, userId);
 
       const updated: User[] = await tx
         .update(users)

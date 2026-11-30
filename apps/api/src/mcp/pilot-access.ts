@@ -1,6 +1,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { lockMcpEnrollmentPhone } from "@/db/mcp-enrollment-lock.js";
-import { mcpOAuthRecords, mcpPilotEnrollments, users } from "@/db/schema/index.js";
+import { mcpPilotEnrollments, users } from "@/db/schema/index.js";
+import { revokeMcpAccountInTransaction } from "@/mcp/revoke-account.js";
 import type { AppDatabase } from "@/types/index.js";
 
 type PilotCommand =
@@ -31,28 +32,24 @@ export async function manageMcpPilot(db: AppDatabase, issuer: string, command: P
     });
   }
 
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     let userId: string | null;
     if (command.operation === "remove") {
       const [record] = await tx
         .delete(mcpPilotEnrollments)
         .where(eq(mcpPilotEnrollments.phoneNumber, command.phone))
         .returning({ userId: mcpPilotEnrollments.userId });
-      if (!record) return "No enrollment was found.";
+      if (!record) return { found: false, userId: null };
       userId = record.userId;
     } else {
       userId = command.userId;
     }
 
-    if (userId) {
-      await tx.delete(mcpOAuthRecords).where(and(
-        eq(mcpOAuthRecords.issuer, issuer),
-        eq(mcpOAuthRecords.userId, userId),
-      ));
-    }
-
-    return command.operation === "remove"
-      ? "The pilot enrollment and its MCP grants were removed."
-      : "The account's MCP grants were revoked.";
+    if (userId) await revokeMcpAccountInTransaction(tx, issuer, userId);
+    return { found: true };
   });
+  if (!result.found) return "No enrollment was found.";
+  return command.operation === "remove"
+    ? "The pilot enrollment and its MCP grants were removed."
+    : "The account's MCP grants were revoked.";
 }

@@ -92,6 +92,11 @@ export const updateProfileOptions = () =>
 /** Alias kept so call sites can name the mutation, not the options. */
 export { updateProfileOptions as updateProfileMutation };
 
+/** Revoke this Journiful account's MCP grants and outstanding approvals. */
+export async function disconnectMcp(): Promise<void> {
+  await apiFetch<{ success: true }>("/users/me/mcp", { method: "DELETE" });
+}
+
 function photoMime(filename: string): string {
   const ext = filename.split(".").pop()?.toLowerCase();
   if (ext === "png") return "image/png";

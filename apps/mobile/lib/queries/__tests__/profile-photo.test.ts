@@ -26,6 +26,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { ApiError, apiFetch } from "@/lib/api";
 import { authKeys, type MeResponse } from "@/lib/queries/auth";
 import {
+  disconnectMcp,
   removePhoto,
   removePhotoOptions,
   uploadPhoto,
@@ -37,6 +38,16 @@ import { initials } from "@/lib/profile";
 import type { User } from "@journiful/shared/types";
 
 const mockedApiFetch = vi.mocked(apiFetch);
+
+describe("disconnectMcp", () => {
+  it("uses the Journiful account session route", async () => {
+    mockedApiFetch.mockResolvedValueOnce({ success: true });
+    await disconnectMcp();
+    expect(mockedApiFetch).toHaveBeenCalledWith("/users/me/mcp", {
+      method: "DELETE",
+    });
+  });
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
