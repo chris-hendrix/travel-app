@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
+import { mkdir, rename } from "node:fs/promises";
+import { relative, resolve, sep } from "node:path";
 import { once } from "node:events";
 
 const apiOrigin = process.env.MCP_SMOKE_API_ORIGIN ?? "http://127.0.0.1:18000";
@@ -10,6 +11,24 @@ const frontendOrigin = process.env.MCP_SMOKE_FRONTEND_ORIGIN ?? "http://127.0.0.
 const fixedCode = "123456";
 const protocolVersion = "2025-11-25";
 const oauthTimeoutMs = Number(process.env.MCP_SMOKE_OAUTH_TIMEOUT_MS ?? 60_000);
+const evidencePath = process.env.MCP_SMOKE_EVIDENCE_DIR
+  ? resolve(process.env.MCP_SMOKE_EVIDENCE_DIR)
+  : undefined;
+const workspaceRoot = resolve(process.cwd(), "../..");
+
+if (evidencePath) {
+  const fromWorkspace = relative(workspaceRoot, evidencePath);
+  assert.ok(
+    fromWorkspace === ".." || fromWorkspace.startsWith(`..${sep}`),
+    "MCP_SMOKE_EVIDENCE_DIR must be outside the Git workspace",
+  );
+  await mkdir(evidencePath, { recursive: true });
+}
+
+async function captureEvidence(page: import("playwright").Page, name: string) {
+  if (!evidencePath) return;
+  await page.screenshot({ path: resolve(evidencePath, name), fullPage: true });
+}
 
 function assertLoopbackHttp(value: string, label: string): URL {
   const url = new URL(value);
@@ -52,6 +71,7 @@ async function authorizeAccount(
   page: import("playwright").Page,
   displayName: string,
   onAccountCreated: (phone: string) => void,
+  options: { existingPhone?: string; captureConsent?: boolean } = {},
 ) {
   const metadata = await fetchJson<OAuthMetadata>(`${apiBase}/.well-known/oauth-authorization-server`);
   let finishCallback!: (error: Error | null, code?: string) => void;
@@ -138,9 +158,10 @@ async function authorizeAccount(
     try {
       page.on("framenavigated", onNavigation);
       page.on("response", onResponse);
+      if (options.captureConsent) await page.setViewportSize({ width: 1440, height: 1000 });
       await page.goto(authorizeUrl.toString());
-      const phone = phoneNumber();
-      onAccountCreated(phone);
+      const phone = options.existingPhone ?? phoneNumber();
+      if (!options.existingPhone) onAccountCreated(phone);
       await page.getByLabel("Phone number").fill(phone);
       await page.getByRole("checkbox").check();
       await page.getByRole("button", { name: "Send code" }).click();
@@ -154,6 +175,13 @@ async function authorizeAccount(
         await page.getByRole("button", { name: "Continue" }).click();
       }
       await page.getByRole("button", { name: "Allow access" }).waitFor();
+      if (options.captureConsent) {
+        await page.setViewportSize({ width: 1440, height: 1000 });
+        await captureEvidence(page, "consent-desktop.png");
+        await page.setViewportSize({ width: 390, height: 844 });
+        await captureEvidence(page, "consent-narrow.png");
+        await page.setViewportSize({ width: 1440, height: 1000 });
+      }
       await page.getByRole("button", { name: "Allow access" }).click();
       let timeout: ReturnType<typeof setTimeout> | undefined;
       const code = await Promise.race([
@@ -278,14 +306,23 @@ async function main() {
   const requireFromMobile = createRequire(resolve(process.cwd(), "../mobile/package.json"));
   const { chromium } = requireFromMobile("@playwright/test") as typeof import("playwright");
   const browser = await chromium.launch({ headless: true });
-  const context = await browser.newContext();
+  const context = await browser.newContext(evidencePath
+    ? { recordVideo: { dir: evidencePath, size: { width: 1440, height: 1000 } } }
+    : {});
   const page = await context.newPage();
+  if (evidencePath) await page.setViewportSize({ width: 1440, height: 1000 });
+  const video = page.video();
   const cleanupPhones: string[] = [];
   let smokeSucceeded = false;
   try {
     console.log("Creating two local test accounts through Journiful OAuth and mock SMS…");
     const organizerOAuthPage = await browser.newPage();
-    const organizer = await authorizeAccount(organizerOAuthPage, "MCP Smoke Organizer", (phone) => cleanupPhones.push(phone));
+    const organizer = await authorizeAccount(
+      organizerOAuthPage,
+      "MCP Smoke Organizer",
+      (phone) => cleanupPhones.push(phone),
+      { captureConsent: Boolean(evidencePath) },
+    );
     await organizerOAuthPage.close();
     const memberOAuthPage = await browser.newPage();
     const member = await authorizeAccount(memberOAuthPage, "MCP Smoke Member", (phone) => cleanupPhones.push(phone));
@@ -472,17 +509,44 @@ async function main() {
     await page.reload();
     await page.getByRole("button", { name: "Approve change" }).waitFor({ state: "hidden" });
 
-    const cancellation = await client.call<{ proposal: Proposal }>("propose_trip_cancellation", { tripId });
+    console.log("Capturing Profile disconnect and reconnecting the same organizer account…");
+    const organizerAppToken = await appTokenFor(organizer.phone);
+    await page.addInitScript((token: string) => localStorage.setItem("journiful.authToken", token), organizerAppToken);
+    await page.goto(`${frontendBase}/profile`);
+    const disconnectButton = page.getByRole("button", { name: "Disconnect MCP access" });
+    await disconnectButton.waitFor();
+    await disconnectButton.click();
+    await page.getByText("All connected MCP clients will need your approval again. Continue?").waitFor();
+    await captureEvidence(page, "profile-disconnect-confirmation.png");
+    await page.getByRole("button", { name: "Confirm disconnect" }).click();
+    const disconnectSuccess = page.getByText("MCP access disconnected. Connect Journiful again in your MCP client to reconnect.");
+    await disconnectSuccess.waitFor();
+    await captureEvidence(page, "profile-disconnect-success.png");
+
+    await assert.rejects(client.request("tools/list"), /tools\/list failed/, "disconnect should revoke the existing MCP access token");
+    const reconnectPage = await browser.newPage();
+    const reconnected = await authorizeAccount(
+      reconnectPage,
+      "MCP Smoke Organizer",
+      () => {},
+      { existingPhone: organizer.phone },
+    );
+    await reconnectPage.close();
+    const reconnectedClient = createMcpClient(reconnected.token);
+    const reconnectedTools = await reconnectedClient.request<{ tools: { name: string }[] }>("tools/list");
+    assert.ok(reconnectedTools.tools.some(({ name }) => name === "create_trip"), "the same organizer should reconnect and regain consented access");
+
+    const cancellation = await reconnectedClient.call<{ proposal: Proposal }>("propose_trip_cancellation", { tripId });
     await approveInApp(page, cancellation.proposal, organizer.phone, false);
-    await applyAndReplay(client, cancellation.proposal.id);
-    const hidden = await client.call<{ error: { code: string } }>("get_trip", { tripId }).catch((error: Error) => {
+    await applyAndReplay(reconnectedClient, cancellation.proposal.id);
+    const hidden = await reconnectedClient.call<{ error: { code: string } }>("get_trip", { tripId }).catch((error: Error) => {
       if (error.message.includes("TRIP_NOT_FOUND")) return { error: { code: "TRIP_NOT_FOUND" } };
       throw error;
     });
     assert.equal(hidden.error.code, "TRIP_NOT_FOUND");
 
     smokeSucceeded = true;
-    console.log("Local MCP form smoke passed, including OAuth signup, selected and typed places, trip/event/stay/travel CRUD, app readback, and browser approvals.");
+    console.log("Local MCP form smoke passed, including OAuth signup, disconnect/reconnect, selected and typed places, trip/event/stay/travel CRUD, app readback, and browser approvals.");
   } finally {
     const cleanupFailures: string[] = [];
     for (const phone of cleanupPhones) {
@@ -493,6 +557,9 @@ async function main() {
       }
     }
     await context.close();
+    if (video && evidencePath) {
+      await rename(await video.path(), resolve(evidencePath, "mcp-form-smoke.webm"));
+    }
     await browser.close();
     if (cleanupFailures.length) {
       const message = `Could not remove generated local accounts: ${cleanupFailures.join("; ")}`;

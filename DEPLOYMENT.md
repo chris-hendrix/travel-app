@@ -162,22 +162,50 @@ done.
 
 The `/mcp` Streamable HTTP endpoint and its OAuth routes are not mounted unless
 `MCP_ENABLED=true`. When enabled, any active account with a verified phone and
-complete profile can connect, except numbers listed in `REVIEW_PHONES`.
-Configure:
+complete profile can connect, including a new account created during OAuth
+sign-in. Production numbers listed in `REVIEW_PHONES` are denied MCP access;
+this is separate from the app's review sign-in bypass, which uses code `123456`
+without sending SMS. Keep that exclusion in place for MCP authentication and
+calls.
+
+Configure the canonical origin and enable the feature:
 
 | Variable | Production value | Notes |
 | --- | --- | --- |
 | `MCP_ENABLED` | `true` | Enables MCP, OAuth, and browser approval routes. Default is off. |
 | `MCP_PUBLIC_ORIGIN` | `https://api.journiful.app` | Canonical OAuth issuer and resource origin; HTTPS required in production. |
 
+The production MCP URL is `https://api.journiful.app/mcp`. For rollout, deploy
+the API with these values after the public-access checks pass. Verify API
+readiness, OAuth discovery and issuer, trusted proxy forwarding, and controlled
+account flows for sign-in/signup, consent, a scoped tool call, and Profile
+disconnect; confirm an existing connection still works. Monitor signup,
+429 responses, invitation jobs, Twilio sends, and API errors during the smoke.
+
+Current abuse limits, enforced by shared database counters where noted:
+
+| Operation | Limit |
+| --- | --- |
+| Verification-code sends | 5 per normalized phone per hour, shared by app and MCP |
+| Verification attempts | 10 per phone per 15 minutes, shared by app and MCP |
+| MCP verification SMS | 20 per source network per hour; 300 service-wide per hour |
+| Invitation SMS dispatch | 25 per organizer per day; 3 per recipient per day |
+| MCP write tools | 30 calls per account per minute, shared across clients |
+| Places / flight lookup | 100 / 30 calls per account per minute, shared across REST and MCP |
+| OAuth dynamic client registration | 12 per source per 5 minutes and 500 service-wide per day; registration route also allows 12 per source IP per 5 minutes |
+| OAuth token and revocation routes | 40 requests per source IP per minute |
+| MCP HTTP transport | 300 requests per source IP per minute |
+| Existing REST write routes | 30 requests per source IP per minute |
+
 Operator access revocation remains available with
 `pnpm mcp:admin revoke <journiful-user-uuid>` from the API service environment.
 
 To roll back, set `MCP_ENABLED=false` and redeploy the API. The MCP endpoint,
-OAuth discovery, and browser approval routes then return 404. Revoke affected
-accounts' grants with the operator command if an incident requires it. The
-legacy enrollment table remains until its separately scheduled cleanup
-migration.
+OAuth discovery, and browser approval routes then return 404; the rest of the
+API remains available. If an incident may have exposed an account, revoke its
+grants with the operator command before reopening access. The legacy enrollment
+table remains in this release for rollback compatibility; its removal is a
+separate migration after this release is established.
 
 ### Web Service (Expo web export)
 
