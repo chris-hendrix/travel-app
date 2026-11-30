@@ -1,10 +1,11 @@
 import type { FastifyInstance } from "fastify";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { env } from "@/config/env.js";
 import { invitations, members, mcpWriteProposals, trips, userBlocks } from "@/db/schema/index.js";
 import { InvitationService } from "@/services/invitation.service.js";
+import { incrementRateLimitCounter } from "@/db/rate-limit-counter.js";
 import { buildTestApp } from "../helpers.js";
 import { callMcpTool, createMcpTestAccount, MCP_TEST_ORIGIN } from "../mcp-helpers.js";
 import { generateUniquePhone } from "../test-utils.js";
@@ -239,6 +240,8 @@ describe("MCP itinerary, travel, and place tools", () => {
     });
     const inviteId = invite.json<ToolResponse>().result.structuredContent.proposal.id as string;
     expect(invite.json<ToolResponse>().result.isError).toBeUndefined();
+    expect(await app.db.query.invitations.findFirst({ where: and(eq(invitations.tripId, trip.id), eq(invitations.inviteePhone, outsider.user.phoneNumber)) })).toBeUndefined();
+    const invitationDispatch = vi.spyOn(app.invitationService, "createInvitations");
     const invitePreview = await app.inject({ method: "GET", url: `/api/mcp/approvals/${inviteId}`, headers: { authorization: `Bearer ${app.jwt.sign({ sub: organizer.user.id })}` } });
     expect(invitePreview.json().proposal.details.phoneNumbers).toEqual([`•••${outsider.user.phoneNumber.slice(-4)}`]);
     const session = app.jwt.sign({ sub: organizer.user.id });
@@ -246,6 +249,10 @@ describe("MCP itinerary, travel, and place tools", () => {
     const sent = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId: inviteId });
     expect(sent.json<ToolResponse>().result.isError).toBeUndefined();
     expect(sent.json<ToolResponse>().result.structuredContent.skippedCount).toBe(0);
+    const inviteReplay = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId: inviteId });
+    expect(inviteReplay.json<ToolResponse>().result.isError).toBeUndefined();
+    expect(invitationDispatch).toHaveBeenCalledTimes(1);
+    invitationDispatch.mockRestore();
 
     const cancel = await callMcpTool(app, organizer.token, "propose_trip_cancellation", { tripId: trip.id });
     const cancelId = cancel.json<ToolResponse>().result.structuredContent.proposal.id as string;
@@ -348,6 +355,35 @@ describe("MCP itinerary, travel, and place tools", () => {
     try {
       const applied = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId });
       expect(applied.json<ToolResponse>().result.isError).toBe(true);
+      const persisted = await app.db.query.mcpWriteProposals.findFirst({ where: eq(mcpWriteProposals.id, proposalId) });
+      expect(persisted?.status).toBe("approved");
+      expect(persisted?.outcome).toBeNull();
+      expect(await app.db.query.invitations.findFirst({ where: and(eq(invitations.tripId, trip.id), eq(invitations.inviteePhone, phoneNumber)) })).toBeUndefined();
+    } finally {
+      app.invitationService = originalService;
+    }
+  });
+
+  it("keeps an approved MCP invitation retryable when the shared SMS budget is exhausted", async () => {
+    const trip = await seedTrip();
+    const phoneNumber = generateUniquePhone();
+    const proposal = await callMcpTool(app, organizer.token, "preview_trip_invitation", { tripId: trip.id, phoneNumbers: [phoneNumber] });
+    const proposalId = proposal.json<ToolResponse>().result.structuredContent.proposal.id as string;
+    const session = app.jwt.sign({ sub: organizer.user.id });
+    await app.inject({ method: "POST", url: `/api/mcp/approvals/${proposalId}/decision`, headers: { authorization: `Bearer ${session}`, origin: frontend, "x-journiful-approval": "1" }, payload: { decision: "approve" } });
+
+    const key = `invitation:recipient:${createHash("sha256").update(phoneNumber).digest("hex")}`;
+    for (let i = 0; i < 3; i++) await incrementRateLimitCounter(app.db, key, 24 * 60 * 60 * 1000);
+    const originalService = app.invitationService;
+    const insert = vi.fn();
+    app.invitationService = new InvitationService(
+      app.db, app.permissionsService, app.smsService, app.notificationService,
+      app.log, { insert } as never, frontend, app.guestMemberService,
+    );
+    try {
+      const result = await callMcpTool(app, organizer.token, "apply_mcp_approval", { proposalId });
+      expect(result.json<ToolResponse>().result.structuredContent.error.code).toBe("INVITATION_RATE_LIMIT_EXCEEDED");
+      expect(insert).not.toHaveBeenCalled();
       const persisted = await app.db.query.mcpWriteProposals.findFirst({ where: eq(mcpWriteProposals.id, proposalId) });
       expect(persisted?.status).toBe("approved");
       expect(persisted?.outcome).toBeNull();

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   invitations,
   members,
@@ -32,6 +33,7 @@ import type { MemberWithProfile } from "@journiful/shared/types";
 import { fromDrizzle, type PgBoss } from "pg-boss";
 import { QUEUE } from "@/queues/types.js";
 import type { InvitationSendPayload } from "@/queues/types.js";
+import { incrementRateLimitCounter } from "@/db/rate-limit-counter.js";
 import {
   PermissionDeniedError,
   TripNotFoundError,
@@ -43,7 +45,42 @@ import {
   CannotModifyOwnRoleError,
   LastOrganizerError,
   NotAMutualError,
+  InvitationRateLimitError,
 } from "../errors.js";
+
+const INVITATION_SMS_WINDOW_MS = 24 * 60 * 60 * 1000;
+const INVITATION_SMS_ORGANIZER_LIMIT = 25;
+const INVITATION_SMS_RECIPIENT_LIMIT = 3;
+
+async function reserveInvitationSmsBudget(
+  tx: AppTransaction,
+  organizerId: string,
+  recipients: string[],
+): Promise<void> {
+  // Take the organizer row first for every send, then recipient rows in a
+  // stable order. This keeps concurrent batches from acquiring recipient
+  // budget locks in opposite orders.
+  for (const _recipient of recipients) {
+    const organizer = await incrementRateLimitCounter(
+      tx,
+      `invitation:organizer:${organizerId}`,
+      INVITATION_SMS_WINDOW_MS,
+    );
+    if (organizer.current > INVITATION_SMS_ORGANIZER_LIMIT) {
+      throw new InvitationRateLimitError();
+    }
+  }
+  for (const recipient of [...recipients].sort()) {
+    const recipientBudget = await incrementRateLimitCounter(
+      tx,
+      `invitation:recipient:${createHash("sha256").update(recipient).digest("hex")}`,
+      INVITATION_SMS_WINDOW_MS,
+    );
+    if (recipientBudget.current > INVITATION_SMS_RECIPIENT_LIMIT) {
+      throw new InvitationRateLimitError();
+    }
+  }
+}
 
 /**
  * What the public invitation preview answers with: the trip's identity, and its
@@ -785,6 +822,17 @@ export class InvitationService implements IInvitationService {
           }
         }
       }
+
+      // Charge only the invitations that will actually dispatch an SMS.
+      // These atomic counters share the invitation transaction so a rejected
+      // batch leaves no invitation, member, or queue rows behind.
+      await reserveInvitationSmsBudget(
+        tx,
+        userId,
+        [...createdInvitations, ...mutualCreatedInvitations].map(
+          (invitation) => invitation.inviteePhone,
+        ),
+      );
 
       // Keep the durable SMS jobs in the same PostgreSQL transaction as the
       // invitation and membership rows. If queue insertion fails, none of the

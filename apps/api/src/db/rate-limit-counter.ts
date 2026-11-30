@@ -1,10 +1,10 @@
 import { sql } from "drizzle-orm";
-import type { AppDatabase } from "@/types/index.js";
+import type { AppDatabaseExecutor } from "@/types/index.js";
 import { withoutQueryParameters } from "@/plugins/query-logger.js";
 
 /** Atomic PostgreSQL counter shared by HTTP rate limits and provider budgets. */
 export async function incrementRateLimitCounter(
-  db: AppDatabase,
+  db: AppDatabaseExecutor,
   key: string,
   windowMs: number,
 ): Promise<{ current: number; ttl: number }> {

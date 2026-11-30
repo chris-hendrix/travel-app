@@ -93,6 +93,11 @@ export const InvitationNotFoundError = createError(
   404,
 );
 export const NotAMutualError = createError("NOT_A_MUTUAL", "%s", 403);
+export const InvitationRateLimitError = createError(
+  "INVITATION_RATE_LIMIT_EXCEEDED",
+  "Invitation SMS limit exceeded. Try again later.",
+  429,
+);
 
 // Member removal errors
 export const MemberNotFoundError = createError(
