@@ -77,7 +77,10 @@ export function toTrip(detail: TripDetail): Trip {
     image: cover.url,
     coverImageUrl,
     photoSourceUri: cover.photoSourceUri,
-    photoCredit: placePhotoCredit(detail.place ?? null),
+    // The linked destination can still have a Google photo when the
+    // trip has its own uploaded cover. Credit only the image we resolved.
+    photoCredit:
+      cover.source === "place" ? placePhotoCredit(detail.place ?? null) : null,
     going: detail.memberCount,
     startDate: detail.startDate ?? "",
     endDate: detail.endDate ?? "",
@@ -104,7 +107,8 @@ export function toTripSummary(summary: TripSummary): Trip {
     image: cover.url,
     coverImageUrl,
     photoSourceUri: cover.photoSourceUri,
-    photoCredit: placePhotoCredit(summary.place ?? null),
+    photoCredit:
+      cover.source === "place" ? placePhotoCredit(summary.place ?? null) : null,
     going: summary.memberCount,
     startDate: summary.startDate ?? "",
     endDate: summary.endDate ?? "",
