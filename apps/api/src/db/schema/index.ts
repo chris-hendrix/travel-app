@@ -65,18 +65,6 @@ export const users = pgTable(
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 
-// An operator enrolls a phone before the first verified MCP link. Binding the
-// existing row to a user ID ties subsequent access to that specific account.
-export const mcpPilotEnrollments = pgTable("mcp_pilot_enrollments", {
-  phoneNumber: varchar("phone_number", { length: 20 }).primaryKey(),
-  userId: uuid("user_id")
-    .unique()
-    .references(() => users.id, { onDelete: "cascade" }),
-  createdAt: timestamp("created_at", { withTimezone: true })
-    .notNull()
-    .defaultNow(),
-});
-
 export const mcpOAuthRecords = pgTable(
   "mcp_oauth_records",
   {

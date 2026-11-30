@@ -204,8 +204,9 @@ To roll back, set `MCP_ENABLED=false` and redeploy the API. The MCP endpoint,
 OAuth discovery, and browser approval routes then return 404; the rest of the
 API remains available. If an incident may have exposed an account, revoke its
 grants with the operator command before reopening access. The legacy enrollment
-table remains in this release for rollback compatibility; its removal is a
-separate migration after this release is established.
+table is removed by migration 0065 after public access has been verified. Once
+that migration is applied, roll back only to this public-access release or a
+later build; earlier builds expect the table to exist.
 
 ### Web Service (Expo web export)
 

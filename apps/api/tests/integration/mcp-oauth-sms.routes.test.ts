@@ -97,7 +97,7 @@ describe("Journiful MCP SMS account linking", () => {
       .insert(trips)
       .values({
         createdBy: organizer.id,
-        name: "SMS pilot trip",
+        name: "SMS signup trip",
         destination: "Lisbon",
         preferredTimezone: "Europe/Lisbon",
       })
