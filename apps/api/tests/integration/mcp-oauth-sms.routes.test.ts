@@ -6,6 +6,7 @@ import { buildApp } from "@/app.js";
 import { env } from "@/config/env.js";
 import {
   invitations,
+  mcpOAuthRecords,
   mcpPilotEnrollments,
   members,
   rateLimitEntries,
@@ -64,7 +65,7 @@ describe("Journiful MCP SMS account linking", () => {
     return response;
   }
 
-  async function start() {
+  async function start(scope = "journiful:read journiful:write") {
     const verifier = randomBytes(32).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     const query = new URLSearchParams({
@@ -74,7 +75,7 @@ describe("Journiful MCP SMS account linking", () => {
       code_challenge: challenge,
       code_challenge_method: "S256",
       resource: `${issuer}/mcp`,
-      scope: "journiful:read journiful:write",
+      scope,
       state: "agent-callback-state",
     });
     const entry = await request("GET", `/mcp/oauth/authorize?${query}`);
@@ -154,7 +155,7 @@ describe("Journiful MCP SMS account linking", () => {
       url: "/mcp/oauth/register",
       headers,
       payload: {
-        client_name: "Test Codex",
+        client_name: "Test <Codex>",
         redirect_uris: [redirectUri],
         grant_types: ["authorization_code", "refresh_token"],
         token_endpoint_auth_method: "none",
@@ -198,6 +199,21 @@ describe("Journiful MCP SMS account linking", () => {
     ).toBe(303);
     const page = await request("GET", interaction);
     expect(page.body).toContain("Existing Traveler");
+    expect(page.body).toContain("Test &lt;Codex&gt;");
+    expect(page.body).not.toContain("<Codex>");
+    expect(page.body).toContain(
+      "Client callback origin: <code>http://127.0.0.1:41234</code>",
+    );
+    expect(page.body).toContain(
+      "With write access, it can also add, change, or remove trip records",
+    );
+    expect(page.body).toContain(
+      "Details the client receives may be handled under that client’s own privacy policy",
+    );
+    expect(page.body).toContain(
+      "You can disconnect Journiful from the client in your Profile",
+    );
+    expect(page.body).toContain("Declining creates no connection or access grant.");
     expect(page.headers["cache-control"]).toBe("no-store");
     const redirect = await complete(interaction, csrf, "approve");
     const grant = await request("POST", "/mcp/oauth/token", {
@@ -276,7 +292,7 @@ describe("Journiful MCP SMS account linking", () => {
   it("resumes browser signup, processes a pending invitation, and supports declining OAuth consent", async () => {
     const tripId = await setupInvitation();
     await enroll();
-    const { interaction, csrf } = await start();
+    const { interaction, csrf } = await start("journiful:read");
     await request("POST", `${interaction}/sms`, {
       csrf,
       phoneNumber,
@@ -319,6 +335,12 @@ describe("Journiful MCP SMS account linking", () => {
       ).statusCode,
     ).toBe(303);
     expect((await request("GET", interaction)).body).toContain("New Traveler");
+    const consentPage = await request("GET", interaction);
+    expect(consentPage.body).toContain("This request is read-only; it cannot change trip records.");
+    expect(consentPage.body).not.toContain("With write access");
+    expect(consentPage.body).toContain(
+      "Client callback origin: <code>http://127.0.0.1:41234</code>",
+    );
     const redirect = await complete(interaction, csrf, "decline");
     expect(redirect.searchParams.get("error")).toBe("access_denied");
     expect(redirect.searchParams.get("code")).toBeNull();
@@ -326,6 +348,12 @@ describe("Journiful MCP SMS account linking", () => {
       .select()
       .from(users)
       .where(eq(users.phoneNumber, phoneNumber));
+    expect(user).toBeTruthy();
+    const grants = await app.db
+      .select()
+      .from(mcpOAuthRecords)
+      .where(eq(mcpOAuthRecords.userId, user!.id));
+    expect(grants).toHaveLength(0);
     expect(user?.displayName).toBe("New Traveler");
     expect(user?.smsConsentAt).toBeInstanceOf(Date);
     const [member] = await app.db

@@ -445,9 +445,11 @@ export async function registerMcpOAuthInteraction(
         reply,
         "Allow Journiful access?",
         `
-        <p><strong>${clientName}</strong> is requesting access as <strong>${escapeHtml(user.displayName)}</strong>.</p>
-        <p>${canWrite ? "It can view and manage trip records according to your role." : "It can view trip records according to your role."}</p>
-        <p>Return address: <code>${escapeHtml(destination)}</code></p>${alert}
+        <p><strong>${clientName}</strong> is a client supplied name. It is asking to connect to Journiful as <strong>${escapeHtml(user.displayName)}</strong>.</p>
+        <p>With read access, it can receive trip details your Journiful role lets you view. ${canWrite ? "With write access, it can also add, change, or remove trip records where your role allows." : "This request is read-only; it cannot change trip records."}</p>
+        <p>Details the client receives may be handled under that client’s own privacy policy and data controls. You can disconnect Journiful from the client in your Profile; this stops future access, but cannot remove information the client has already received.</p>
+        <p>Client callback origin: <code>${escapeHtml(destination)}</code></p>${alert}
+        <p>Declining creates no connection or access grant.</p>
         <form method="post" action="${action}/approve" class="actions">
           ${csrf}
           <button>Allow access</button>

@@ -66,6 +66,12 @@ OAuth opens Journiful's phone sign-in or signup flow. Use the test code
 profile. The server provides trip, event, stay, travel, and saved-place tools;
 organizers can propose reservation imports and invitations, and cancellation
 requires approval in the Journiful browser before the MCP client applies it.
+At connection time, review the named client's read or write access and callback
+origin. A connected client can receive trip details that your role allows it to
+view; a client with write access can also change trip records within your role.
+Information the client receives is subject to that client's own privacy policy
+and data controls. Disconnect Journiful from the client in your Profile to stop
+future access; information already received by the client cannot be recalled.
 An email or contacts connector remains in the client: send only selected,
 structured reservation fields or recipients to Journiful, never messages,
 attachments, or whole address books.
