@@ -13,6 +13,10 @@ import { rateLimitAllowList } from "@/middleware/rate-limit.middleware.js";
 
 /** The loopback addresses a locally-run client connects from. */
 const LOOPBACK = ["127.0.0.1", "::1", "::ffff:127.0.0.1"];
+const PHONE_LOOPBACK = LOOPBACK.flatMap((address) => [
+  `sms:${address}`,
+  `verify:${address}`,
+]);
 
 /** What a deployment looks like: behind a proxy, fixed code refused. */
 const PRODUCTION = {
@@ -34,7 +38,7 @@ describe("rateLimitAllowList", () => {
   it("exempts loopback locally, so parallel E2E workers do not 429 each other", () => {
     expect(
       rateLimitAllowList({ ...PRODUCTION, TRUST_PROXY: false }),
-    ).toEqual(LOOPBACK);
+    ).toEqual([...LOOPBACK, ...PHONE_LOOPBACK]);
   });
 
   it("keeps the phone exemption out until the fixed code is on", () => {
@@ -46,7 +50,7 @@ describe("rateLimitAllowList", () => {
         ENABLE_FIXED_VERIFICATION_CODE: false,
         RATE_LIMIT_EXEMPT_PHONES: ["+15550000099"],
       }),
-    ).toEqual(LOOPBACK);
+    ).toEqual([...LOOPBACK, ...PHONE_LOOPBACK]);
   });
 
   it("adds the named phones once the fixed code is on", () => {
@@ -56,7 +60,14 @@ describe("rateLimitAllowList", () => {
         ENABLE_FIXED_VERIFICATION_CODE: true,
         RATE_LIMIT_EXEMPT_PHONES: ["+15550000099", "+15550000098"],
       }),
-    ).toEqual([...LOOPBACK, "+15550000099", "+15550000098"]);
+    ).toEqual([
+      ...LOOPBACK,
+      ...PHONE_LOOPBACK,
+      "sms:+15550000099",
+      "verify:+15550000099",
+      "sms:+15550000098",
+      "verify:+15550000098",
+    ]);
   });
 
   it("unlocks the phones on the flag alone, unlike loopback", () => {
@@ -69,7 +80,7 @@ describe("rateLimitAllowList", () => {
         ENABLE_FIXED_VERIFICATION_CODE: true,
         RATE_LIMIT_EXEMPT_PHONES: ["+15550000099"],
       }),
-    ).toEqual(["+15550000099"]);
+    ).toEqual(["sms:+15550000099", "verify:+15550000099"]);
   });
 
   it("is empty with no flags, no proxy and no numbers", () => {

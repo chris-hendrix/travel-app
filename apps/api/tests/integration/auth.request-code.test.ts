@@ -19,7 +19,7 @@ describe("POST /api/auth/request-code", () => {
     // Clean up rate limit entries for test phones
     for (const phone of testPhones) {
       await db.execute(
-        sql`DELETE FROM rate_limit_entries WHERE key = ${phone}`,
+        sql`DELETE FROM rate_limit_entries WHERE key = ${`sms:${phone}`}`,
       );
     }
     testPhones.length = 0;
