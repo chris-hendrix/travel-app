@@ -265,13 +265,17 @@ export function TripsProvider({ children }: { children: ReactNode }) {
       queryClient.setQueryData<Trip>(tripKeys.detail(id), {
         ...previousDetail,
         image,
+        photoSourceUri: null,
+        photoCredit: null,
       });
     }
     if (previousList) {
       queryClient.setQueryData<Trip[]>(
         tripKeys.list(),
         previousList.map((trip) =>
-          trip.id === id ? { ...trip, image } : trip,
+          trip.id === id
+            ? { ...trip, image, photoSourceUri: null, photoCredit: null }
+            : trip,
         ),
       );
     }
@@ -286,17 +290,27 @@ export function TripsProvider({ children }: { children: ReactNode }) {
     previousListRow: Trip | undefined;
     id: string;
   }) => {
-    // The paint only ever touched `image`, so the rollback only ever
-    // restores `image`: a concurrent field edit keeps its paint.
+    // Restore the image's attribution with the image. A concurrent edit
+    // to unrelated trip fields keeps its paint.
     queryClient.setQueryData<Trip>(tripKeys.detail(context.id), (old) =>
       old && context.previousDetail
-        ? { ...old, image: context.previousDetail.image }
+        ? {
+            ...old,
+            image: context.previousDetail.image,
+            photoSourceUri: context.previousDetail.photoSourceUri ?? null,
+            photoCredit: context.previousDetail.photoCredit ?? null,
+          }
         : (old ?? context.previousDetail),
     );
     queryClient.setQueryData<Trip[]>(tripKeys.list(), (old) =>
       old?.map((trip) =>
         trip.id === context.id && context.previousListRow
-          ? { ...trip, image: context.previousListRow.image }
+          ? {
+              ...trip,
+              image: context.previousListRow.image,
+              photoSourceUri: context.previousListRow.photoSourceUri ?? null,
+              photoCredit: context.previousListRow.photoCredit ?? null,
+            }
           : trip,
       ),
     );

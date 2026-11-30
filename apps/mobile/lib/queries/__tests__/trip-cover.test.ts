@@ -70,6 +70,8 @@ function cachedTrip(): Trip {
     location: "Bolzano",
     image: null,
     coverImageUrl: null,
+    photoSourceUri: null,
+    photoCredit: null,
     going: 4,
     startDate: "2026-07-01",
     endDate: "2026-07-05",
