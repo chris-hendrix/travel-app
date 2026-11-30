@@ -18,6 +18,8 @@ import { generateUniquePhone } from "../test-utils.js";
 import { registerMcpOAuth } from "@/mcp/oauth.js";
 import { userRoutes } from "@/routes/user.routes.js";
 import { MCP_TEST_ORIGIN } from "../mcp-helpers.js";
+import { createMcpProposal } from "@/mcp/proposal-tools.js";
+import { revokeMcpAccount } from "@/mcp/revoke-account.js";
 
 async function makeApp(): Promise<FastifyInstance> {
   const instance = Fastify({ logger: false, trustProxy: true });
@@ -145,5 +147,38 @@ describe("DELETE /api/users/me/mcp", () => {
     expect(await db.select().from(mcpOAuthBrowserStates).where(eq(mcpOAuthBrowserStates.uid, `disconnect-${owner!.id}`))).toHaveLength(0);
     const reconnected = await issueMcpTestToken(app, owner!.id);
     expect(await app.mcpOAuth!.verifyAccessToken(reconnected.token)).not.toBeNull();
+  });
+
+  it("serializes proposal creation with disconnect when access was verified first", async () => {
+    app = await makeApp();
+    const [owner] = await db.insert(users).values({
+      phoneNumber: generateUniquePhone(),
+      displayName: "MCP Race Account",
+    }).returning();
+    const issued = await issueMcpTestToken(app, owner!.id);
+    const principal = await app.mcpOAuth!.verifyAccessToken(issued.token);
+    expect(principal).not.toBeNull();
+
+    const concurrent = await Promise.allSettled([
+      createMcpProposal(
+        app,
+        principal!.userId,
+        principal!.grantId,
+        "00000000-0000-0000-0000-000000000001",
+        "invite",
+        { summary: "Race proposal" },
+      ),
+      revokeMcpAccount(db, app.mcpOAuth!.issuer, owner!.id),
+    ]);
+    expect(concurrent[1]!.status).toBe("fulfilled");
+    expect(await db.select().from(mcpWriteProposals).where(eq(mcpWriteProposals.actorId, owner!.id))).toHaveLength(0);
+    await expect(createMcpProposal(
+      app,
+      principal!.userId,
+      principal!.grantId,
+      "00000000-0000-0000-0000-000000000001",
+      "invite",
+      { summary: "After disconnect" },
+    )).rejects.toMatchObject({ code: "MCP_CONNECTION_REVOKED" });
   });
 });

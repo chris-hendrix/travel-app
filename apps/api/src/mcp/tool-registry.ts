@@ -11,6 +11,7 @@ export interface McpToolContext {
   app: FastifyInstance;
   userId: string;
   clientId: string;
+  grantId: string;
 }
 
 interface ToolOptions<Schema extends z.ZodObject> {

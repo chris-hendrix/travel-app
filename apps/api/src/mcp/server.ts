@@ -17,6 +17,7 @@ interface McpOAuthVerifier {
     userId: string;
     displayName: string;
     clientId: string;
+    grantId: string;
     scopes: readonly string[];
   } | null>;
 }
@@ -108,6 +109,7 @@ export async function registerMcpServer(
           app,
           userId: principal.userId,
           clientId: principal.clientId,
+          grantId: principal.grantId,
         }, principal.scopes);
 
         registry.register("get_journiful_account", {

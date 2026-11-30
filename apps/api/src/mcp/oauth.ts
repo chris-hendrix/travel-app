@@ -71,6 +71,7 @@ export interface McpOAuthPrincipal {
   userId: string;
   displayName: string;
   clientId: string;
+  grantId: string;
   scopes: string[];
 }
 
@@ -494,6 +495,7 @@ export function registerMcpOAuth(
           userId: access.accountId,
           displayName: account.displayName,
           clientId: access.clientId,
+          grantId: access.grantId,
           scopes: access.scope?.split(" ").filter(Boolean) ?? [],
         };
       });

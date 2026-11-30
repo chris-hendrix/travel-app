@@ -3,6 +3,7 @@ import {
   mcpOAuthBrowserStates,
   mcpOAuthRecords,
   mcpWriteProposals,
+  users,
 } from "@/db/schema/index.js";
 import type { AppDatabase, AppTransaction } from "@/types/index.js";
 
@@ -20,6 +21,7 @@ export async function revokeMcpAccountInTransaction(
   issuer: string | null,
   userId: string,
 ): Promise<void> {
+  await lockMcpAccount(tx, userId);
   // Keep the interaction state first in the lock order used by account
   // deletion. The final-consent handler also removes its grant if it loses
   // this state while saving, so a racing approval cannot outlive disconnect.
@@ -42,4 +44,18 @@ export async function revokeMcpAccountInTransaction(
         inArray(mcpWriteProposals.status, ["pending", "approved"]),
       ),
     );
+}
+
+/** Serialize proposal creation with disconnect and account deletion. */
+export async function lockMcpAccount(
+  tx: AppTransaction,
+  userId: string,
+): Promise<boolean> {
+  const [account] = await tx
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.id, userId))
+    .for("update")
+    .limit(1);
+  return !!account;
 }

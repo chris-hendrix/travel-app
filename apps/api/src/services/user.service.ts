@@ -9,7 +9,10 @@ import type { AppDatabase } from "@/types/index.js";
 import { isPhoneTombstone } from "@/lib/phone-visibility.js";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { lockPhoneAccount } from "@/db/phone-account-lock.js";
-import { revokeMcpAccountInTransaction } from "@/mcp/revoke-account.js";
+import {
+  lockMcpAccount,
+  revokeMcpAccountInTransaction,
+} from "@/mcp/revoke-account.js";
 import { withoutQueryParameters } from "@/plugins/query-logger.js";
 import { UserNotFoundError } from "../errors.js";
 
@@ -76,6 +79,10 @@ export class UserService implements IUserService {
         if (!releasedNumber) throw new UserNotFoundError();
       }
       const liveNumber = isPhoneTombstone(releasedNumber) ? undefined : releasedNumber;
+
+      // Account-scoped MCP writes lock this row before inserting a proposal.
+      // Take it before browser-state and grant cleanup to keep one lock order.
+      await lockMcpAccount(tx, userId);
 
       // A push subscription is personal data pointing at a device; drop it
       // before the row is anonymized rather than relying on a cascade that

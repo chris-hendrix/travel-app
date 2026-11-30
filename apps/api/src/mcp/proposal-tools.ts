@@ -1,6 +1,6 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, gt, isNull, or } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { memberTravel, members, mcpWriteProposals, trips, users } from "@/db/schema/index.js";
+import { memberTravel, members, mcpOAuthRecords, mcpWriteProposals, trips, users } from "@/db/schema/index.js";
 import { createInvitationsSchema, createEventSchema, createAccommodationSchema, createMemberTravelSchema } from "@journiful/shared/schemas";
 import type { CreateAccommodationInput, CreateEventInput, CreateInvitationsInput, CreateMemberTravelInput, UpdateMemberTravelInput } from "@journiful/shared/schemas";
 import type { EventService } from "@/services/event.service.js";
@@ -11,6 +11,7 @@ import { z } from "zod";
 import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
 import { mcpApprovalReplayCutoff, minimalMcpOutcome } from "./approval-retention.js";
 import { MemberTravelConflictError } from "@/errors.js";
+import { lockMcpAccount } from "@/mcp/revoke-account.js";
 
 const id = z.string().uuid();
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
@@ -29,9 +30,42 @@ const proposalInput = z.strictObject({
   }
 });
 
-async function createProposal(app: FastifyInstance, actorId: string, tripId: string, kind: string, payload: Record<string, unknown>) {
+export async function createMcpProposal(
+  app: FastifyInstance,
+  actorId: string,
+  grantId: string,
+  tripId: string,
+  kind: string,
+  payload: Record<string, unknown>,
+) {
   const expiresAt = new Date(Date.now() + 20 * 60 * 1000);
-  const [proposal] = await app.db.insert(mcpWriteProposals).values({ actorId, tripId, kind, payload, expiresAt }).returning({ id: mcpWriteProposals.id });
+  const issuer = app.mcpOAuth?.issuer;
+  if (!issuer) throw new McpToolError("MCP_CONNECTION_REVOKED", "Reconnect Journiful to continue.");
+  const [proposal] = await app.db.transaction(async (tx) => {
+    if (!await lockMcpAccount(tx, actorId)) {
+      throw new McpToolError("MCP_CONNECTION_REVOKED", "Reconnect Journiful to continue.");
+    }
+    const [account] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.id, actorId), eq(users.status, "active"), isNull(users.deletedAt)))
+      .limit(1);
+    const [grant] = await tx
+      .select({ key: mcpOAuthRecords.key })
+      .from(mcpOAuthRecords)
+      .where(and(
+        eq(mcpOAuthRecords.issuer, issuer),
+        eq(mcpOAuthRecords.model, "Grant"),
+        eq(mcpOAuthRecords.key, grantId),
+        eq(mcpOAuthRecords.userId, actorId),
+        or(isNull(mcpOAuthRecords.expiresAt), gt(mcpOAuthRecords.expiresAt, new Date())),
+      ))
+      .limit(1);
+    if (!account || !grant) {
+      throw new McpToolError("MCP_CONNECTION_REVOKED", "Reconnect Journiful to continue.");
+    }
+    return tx.insert(mcpWriteProposals).values({ actorId, tripId, kind, payload, expiresAt }).returning({ id: mcpWriteProposals.id });
+  });
   if (!proposal) throw new McpToolError("PROPOSAL_FAILED", "Could not prepare this approval.");
   const origin = app.config.FRONTEND_URL.split(",")[0]?.trim() || "https://journiful.app";
   const url = new URL("/mcp/approval", origin);
@@ -40,7 +74,7 @@ async function createProposal(app: FastifyInstance, actorId: string, tripId: str
 }
 
 export function registerProposalTools(registry: McpToolRegistry): void {
-  registry.register("preview_reservation_import", { title: "Preview reservation import", description: "Prepare a structured event, stay, or travel record from selected reservation fields. Email content, attachments, and provider credentials must stay in the source connector. Journiful requires browser approval before applying it.", inputSchema: proposalInput, annotations: write, scope: "journiful:write" }, async (input, { app, userId }) => {
+  registry.register("preview_reservation_import", { title: "Preview reservation import", description: "Prepare a structured event, stay, or travel record from selected reservation fields. Email content, attachments, and provider credentials must stay in the source connector. Journiful requires browser approval before applying it.", inputSchema: proposalInput, annotations: write, scope: "journiful:write" }, async (input, { app, userId, grantId }) => {
     const trip = await app.tripService.getTripById(input.tripId, userId);
     if (!trip) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
     if (input.kind !== "travel" && !trip.isOrganizer) throw new McpToolError("PERMISSION_DENIED", "Only trip organizers can import events and stays.");
@@ -66,7 +100,7 @@ export function registerProposalTools(registry: McpToolRegistry): void {
         summary = `Update the existing ${travel.travelType} travel on ${trip.name}?`;
       }
     }
-    const proposal = await createProposal(app, userId, tripId, `import_${kind}`, {
+    const proposal = await createMcpProposal(app, userId, grantId, tripId, `import_${kind}`, {
       summary,
       details,
       data,
@@ -74,7 +108,7 @@ export function registerProposalTools(registry: McpToolRegistry): void {
     return { summary: `Review and approve this reservation in Journiful: ${proposal.url}`, data: { proposal } };
   });
 
-  registry.register("preview_trip_invitation", { title: "Preview trip invitation", description: "Preview a trip invitation for entered E.164 numbers or selected Journiful mutual IDs. Contact search and address books remain in their connected source.", inputSchema: z.strictObject({ tripId: id, ...createInvitationsSchema.shape }), annotations: write, scope: "journiful:write" }, async ({ tripId, ...recipients }, { app, userId }) => {
+  registry.register("preview_trip_invitation", { title: "Preview trip invitation", description: "Preview a trip invitation for entered E.164 numbers or selected Journiful mutual IDs. Contact search and address books remain in their connected source.", inputSchema: z.strictObject({ tripId: id, ...createInvitationsSchema.shape }), annotations: write, scope: "journiful:write" }, async ({ tripId, ...recipients }, { app, userId, grantId }) => {
     if (!await app.permissionsService.canInviteMembers(userId, tripId)) throw new McpToolError("PERMISSION_DENIED", "Only trip organizers can invite members.");
     const trip = await app.tripService.getTripById(tripId, userId);
     if (!trip) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
@@ -86,14 +120,18 @@ export function registerProposalTools(registry: McpToolRegistry): void {
       throw new McpToolError("RECIPIENTS_UNAVAILABLE", "One or more selected recipients are unavailable.");
     }
     const details = { phoneNumbers: phones.map((phone) => `•••${phone.slice(-4)}`), recipients: eligibleMutuals.map(({ displayName }) => ({ displayName })) };
-    const proposal = await createProposal(app, userId, tripId, "invite", { summary: `Invite selected people to ${trip.name}?`, details, data: { ...recipients, userIds: eligibleMutuals.map(({ id }) => id) } });
+    const proposal = await createMcpProposal(app, userId, grantId, tripId, "invite", {
+      summary: `Invite selected people to ${trip.name}?`,
+      details,
+      data: { ...recipients, userIds: eligibleMutuals.map(({ id }) => id) },
+    });
     return { summary: `Review recipients and approve the invitation in Journiful: ${proposal.url}`, data: { proposal } };
   });
 
-  registry.register("propose_trip_cancellation", { title: "Propose trip cancellation", description: "Request browser approval before canceling an organized trip.", inputSchema: z.strictObject({ tripId: id }), annotations: write, scope: "journiful:write" }, async ({ tripId }, { app, userId }) => {
+  registry.register("propose_trip_cancellation", { title: "Propose trip cancellation", description: "Request browser approval before canceling an organized trip.", inputSchema: z.strictObject({ tripId: id }), annotations: write, scope: "journiful:write" }, async ({ tripId }, { app, userId, grantId }) => {
     const trip = await app.tripService.getTripById(tripId, userId);
     if (!trip || !trip.isOrganizer) throw new McpToolError("PERMISSION_DENIED", "Only trip organizers can cancel a trip.");
-    const proposal = await createProposal(app, userId, tripId, "cancel_trip", { summary: `Cancel ${trip.name}? Members will be notified.`, details: { tripName: trip.name }, data: { tripId } });
+    const proposal = await createMcpProposal(app, userId, grantId, tripId, "cancel_trip", { summary: `Cancel ${trip.name}? Members will be notified.`, details: { tripName: trip.name }, data: { tripId } });
     return { summary: `Review and approve the cancellation in Journiful: ${proposal.url}`, data: { proposal } };
   });
 
