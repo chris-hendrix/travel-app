@@ -274,6 +274,7 @@ describe("Journiful MCP OAuth", () => {
       userId: accountId,
       displayName: "OAuth Test Account",
       clientId: attempt.clientId,
+      grantId: expect.any(String),
       scopes: ["journiful:read", "journiful:write"],
     });
   });
