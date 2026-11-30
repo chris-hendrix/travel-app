@@ -516,7 +516,7 @@ async function main() {
     const disconnectButton = page.getByRole("button", { name: "Disconnect MCP access" });
     await disconnectButton.waitFor();
     await disconnectButton.click();
-    await page.getByText("All connected MCP clients will need your approval again. Continue?").waitFor();
+    await page.getByText("You will need to reconnect your MCP client before it can access Journiful again. Continue?").waitFor();
     await captureEvidence(page, "profile-disconnect-confirmation.png");
     await page.getByRole("button", { name: "Confirm disconnect" }).click();
     const disconnectSuccess = page.getByText("MCP access disconnected. Connect Journiful again in your MCP client to reconnect.");

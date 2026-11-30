@@ -736,7 +736,7 @@ function ProfileForm({ profile }: { profile: Profile }) {
           {!impersonating ? (
             <>
               <Text className="font-body text-sm text-ink">
-                Connected MCP clients can read your trip details and request changes for your approval. Disconnecting removes their access and clears outstanding approvals. Trips already changed stay as they are.
+                Connected MCP clients can read your trip details and make changes your role allows. Sensitive actions ask you to review them in Journiful before they happen. Disconnecting removes client access and clears outstanding approvals. Changes already made stay on your trips.
               </Text>
               <Button
                 title={mcpBusy ? "Disconnecting MCP" : confirmMcpDisconnect ? "Confirm disconnect" : "Disconnect MCP access"}
@@ -754,7 +754,7 @@ function ProfileForm({ profile }: { profile: Profile }) {
               {confirmMcpDisconnect ? (
                 <View className="gap-2">
                   <Text className="font-body text-sm text-ink">
-                    All connected MCP clients will need your approval again. Continue?
+                    You will need to reconnect your MCP client before it can access Journiful again. Continue?
                   </Text>
                   <QuietAction label="Cancel" onPress={() => setConfirmMcpDisconnect(false)} />
                 </View>
