@@ -10,7 +10,6 @@ import {
   payments,
   paymentParticipants,
   pushSubscriptions,
-  mcpPilotEnrollments,
   mcpOAuthBrowserStates,
   mcpOAuthRecords,
 } from "@/db/schema/index.js";
@@ -142,8 +141,7 @@ describe("user.service deleteAccount (Task 26)", () => {
     expect(row.deletedAt).toBeInstanceOf(Date);
   });
 
-  it("keeps the legacy enrollment row untouched and revokes MCP grants", async () => {
-    await db.insert(mcpPilotEnrollments).values({ phoneNumber: phone, userId });
+  it("revokes MCP grants", async () => {
     await db.insert(mcpOAuthRecords).values({
       issuer: "https://mcp-test.journiful.app",
       model: "Grant",
@@ -154,7 +152,6 @@ describe("user.service deleteAccount (Task 26)", () => {
 
     await userService.deleteAccount(userId);
 
-    expect(await db.query.mcpPilotEnrollments.findFirst({ where: eq(mcpPilotEnrollments.phoneNumber, phone) })).toMatchObject({ userId });
     expect(await db.query.mcpOAuthRecords.findFirst({ where: eq(mcpOAuthRecords.userId, userId) })).toBeUndefined();
   });
 
