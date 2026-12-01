@@ -93,6 +93,16 @@ export const mcpOAuthRecords = pgTable(
   ],
 );
 
+/**
+ * Explicit marker written only by reviewer-database provisioning. The live app
+ * database may have this table after migration but must never receive the row.
+ */
+export const mcpReviewerMetadata = pgTable("mcp_reviewer_metadata", {
+  id: varchar("id", { length: 32 }).primaryKey(),
+  marker: varchar("marker", { length: 64 }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const mcpOAuthBrowserStates = pgTable(
   "mcp_oauth_browser_states",
   {

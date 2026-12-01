@@ -47,6 +47,13 @@ const envSchema = z.object({
       (url) => url.startsWith("postgresql://"),
       "DATABASE_URL must start with postgresql://",
     ),
+  // Optional second database for the isolated MCP reviewer account. Keep this
+  // as raw text here so a malformed optional value disables reviewer access
+  // without taking down the normal API during global env validation.
+  MCP_REVIEWER_DATABASE_URL: z.string().default(""),
+  // Used only by the explicit reviewer migration command, never by API
+  // requests. This should be a provisioning role, not the reviewer runtime.
+  MCP_REVIEWER_MIGRATION_URL: z.string().default(""),
 
   // Authentication
   JWT_SECRET: z

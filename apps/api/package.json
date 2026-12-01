@@ -14,6 +14,7 @@
     "test:coverage": "vitest run --coverage",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
+    "db:migrate:reviewer": "tsx scripts/migrate-reviewer.mts",
     "db:seed": "tsx src/db/seed.ts",
     "db:studio": "drizzle-kit studio",
     "mcp:admin": "node dist/mcp-admin.js",

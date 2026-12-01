@@ -20,6 +20,21 @@ export const pool = new Pool({
 // Initialize Drizzle with pool and schema (enables db.query.* relational API)
 export const db = drizzle(pool, { schema: fullSchema, logger: queryLogger });
 
+/** Create a second pool with explicit isolation and small connection limits. */
+export function createIsolatedPool(
+  connectionString: string,
+  applicationName: string,
+  max = 4,
+): Pool {
+  return new Pool({
+    connectionString,
+    max,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 1_500,
+    application_name: applicationName,
+  });
+}
+
 // Test connection
 export async function testConnection(logger?: Logger): Promise<boolean> {
   try {
