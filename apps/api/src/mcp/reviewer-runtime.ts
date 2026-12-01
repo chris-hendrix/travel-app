@@ -6,9 +6,109 @@ import { env } from "@/config/env.js";
 import { createIsolatedPool, pool as livePool } from "@/config/database.js";
 import { readSchemaState, type SchemaState } from "@/lib/schema-state.js";
 import type { AppDatabase } from "@/types/index.js";
+import { TripService } from "@/services/trip.service.js";
+import { EventService } from "@/services/event.service.js";
+import { AccommodationService } from "@/services/accommodation.service.js";
+import { MemberTravelService } from "@/services/member-travel.service.js";
+import { SavedPlaceService } from "@/services/saved-place.service.js";
+import { PermissionsService } from "@/services/permissions.service.js";
+import { MutualsService } from "@/services/mutuals.service.js";
+import { PlaceCacheService } from "@/services/place-cache.service.js";
+import type { IGeocodingService } from "@/services/geocoding.service.js";
+import type { INotificationService } from "@/services/notification.service.js";
+import type { IUploadService } from "@/services/upload.service.js";
 
 const REVIEWER_MARKER = "journiful-mcp-reviewer-v1";
 const REVIEWER_DB_POOL_SIZE = 4;
+
+export interface ReviewerExternalEffects {
+  notificationAttempts: number;
+  storageAttempts: number;
+  placeProviderCalls: number;
+}
+
+export interface ReviewerServices {
+  permissionsService: PermissionsService;
+  tripService: TripService;
+  eventService: EventService;
+  accommodationService: AccommodationService;
+  memberTravelService: MemberTravelService;
+  savedPlaceService: SavedPlaceService;
+  mutualsService: MutualsService;
+  placeCache: PlaceCacheService;
+  externalEffects: ReviewerExternalEffects;
+}
+
+/**
+ * Construct the existing domain services against the supplied database with
+ * deterministic provider stubs. The reviewer runtime never receives live
+ * notification, geocoding, or object-storage clients.
+ */
+export function createReviewerServices(database: AppDatabase): ReviewerServices {
+  const externalEffects: ReviewerExternalEffects = {
+    notificationAttempts: 0,
+    storageAttempts: 0,
+    placeProviderCalls: 0,
+  };
+  const permissionsService = new PermissionsService(database);
+  const geocodingService: IGeocodingService = {
+    async geocode(query) {
+      const key = query.toLowerCase();
+      if (key.includes("portland")) {
+        return { lat: 43.6591, lon: -70.2568, displayName: "Portland, Maine" };
+      }
+      if (key.includes("boston")) {
+        return { lat: 42.3601, lon: -71.0589, displayName: "Boston, Massachusetts" };
+      }
+      return null;
+    },
+    async getTimezone(query) {
+      return query.toLowerCase().includes("portland") ? "America/New_York" : null;
+    },
+    async getTimezoneByCoords() {
+      return "America/New_York";
+    },
+  };
+  const notificationService = {
+    async notifyTripMembers() {
+      externalEffects.notificationAttempts += 1;
+    },
+  } as unknown as INotificationService;
+  const uploadService = {
+    async uploadImage() {
+      externalEffects.storageAttempts += 1;
+      throw new Error("Reviewer demo storage cannot upload files.");
+    },
+    async deleteImage() {
+      externalEffects.storageAttempts += 1;
+    },
+    async validateImage() {
+      externalEffects.storageAttempts += 1;
+      throw new Error("Reviewer demo storage cannot upload files.");
+    },
+  } as unknown as IUploadService;
+
+  return {
+    permissionsService,
+    tripService: new TripService(
+      database,
+      permissionsService,
+      geocodingService,
+      notificationService,
+      uploadService,
+    ),
+    eventService: new EventService(database, permissionsService),
+    accommodationService: new AccommodationService(database, permissionsService),
+    memberTravelService: new MemberTravelService(database, permissionsService),
+    savedPlaceService: new SavedPlaceService(database, permissionsService),
+    mutualsService: new MutualsService(database, permissionsService),
+    placeCache: new PlaceCacheService(database, async () => {
+      externalEffects.placeProviderCalls += 1;
+      return null;
+    }),
+    externalEffects,
+  };
+}
 
 export interface ReviewerDatabaseIdentity {
   host: string;
@@ -50,6 +150,7 @@ export interface ReviewerDatabaseRuntime {
   available: boolean;
   reason?: Extract<ReviewerStorageDecision, { available: false }>["reason"];
   db?: AppDatabase;
+  services?: ReviewerServices;
   close(): Promise<void>;
 }
 
@@ -188,9 +289,11 @@ export async function createReviewerDatabaseRuntime(
       return unavailable(decision.reason);
     }
 
+    const database = drizzle(reviewerPool, { schema: { ...schema, ...relations } });
     return {
       available: true,
-      db: drizzle(reviewerPool, { schema: { ...schema, ...relations } }),
+      db: database,
+      services: createReviewerServices(database),
       close: () => reviewerPool.end(),
     };
   } catch {
