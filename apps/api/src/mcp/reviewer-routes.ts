@@ -30,12 +30,14 @@ function safeReturnTo(value: string | undefined): string | null {
   if (!value) return null;
   try {
     const url = new URL(value, "https://journiful.app");
-    if (url.origin !== "https://journiful.app" ||
-      !["/mcp/demo-trip", "/mcp/demo-approval"].includes(url.pathname) ||
+    if (url.origin !== "https://journiful.app" || url.hash) return null;
+    if (url.pathname === "/mcp/demo-trip" && url.searchParams.size === 0) {
+      return "/mcp/demo-trip";
+    }
+    if (!["/mcp/demo-trip", "/mcp/demo-approval"].includes(url.pathname) ||
       [...url.searchParams.keys()].some((key) => key !== "id") ||
       url.searchParams.size !== 1 ||
-      !idSchema.safeParse(url.searchParams.get("id")).success ||
-      url.hash) return null;
+      !idSchema.safeParse(url.searchParams.get("id")).success) return null;
     return `${url.pathname}?id=${encodeURIComponent(url.searchParams.get("id")!)}`;
   } catch {
     return null;

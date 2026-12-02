@@ -437,5 +437,22 @@ describe("MCP reviewer runtime routing", () => {
       payload: { password: reviewerPassword, state, csrf },
     });
     expect(replay.statusCode).toBe(400);
+
+    const listStart = await app.inject({
+      method: "POST",
+      url: "/api/mcp/reviewer/session/start",
+      headers: { origin: "http://localhost:8081" },
+      payload: { returnTo: "/mcp/demo-trip" },
+    });
+    expect(listStart.statusCode, listStart.body).toBe(200);
+    const listState = listStart.json<{ state: string; csrf: string }>();
+    const listSignIn = await app.inject({
+      method: "POST",
+      url: "/api/mcp/reviewer/session",
+      headers: { origin: "http://localhost:8081" },
+      payload: { password: reviewerPassword, ...listState },
+    });
+    expect(listSignIn.statusCode, listSignIn.body).toBe(200);
+    expect(listSignIn.json().returnTo).toBe("/mcp/demo-trip");
   });
 });
