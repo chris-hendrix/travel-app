@@ -5,6 +5,8 @@ import { and, count, eq } from "drizzle-orm";
 import { db } from "@/config/database.js";
 import { mcpOAuthRecords, rateLimitEntries, users } from "@/db/schema/index.js";
 import { registerMcpOAuth } from "@/mcp/oauth.js";
+import { REVIEWER_FIXTURE_IDS } from "@/mcp/reviewer-fixtures.js";
+import type { ReviewerConfig } from "@/mcp/reviewer-config.js";
 import { generateUniquePhone } from "../test-utils.js";
 
 const redirect = "http://127.0.0.1:50001/callback";
@@ -14,9 +16,11 @@ const scopes = "journiful:read journiful:write";
 
 type OAuthFixture = Awaited<ReturnType<typeof fixture>>;
 
-async function fixture(issuer: string, accountId: string) {
+async function fixture(issuer: string, accountId: string, reviewerConfig?: ReviewerConfig) {
   const app = Fastify({ logger: false, trustProxy: true });
   app.decorate("db", db);
+  if (reviewerConfig) app.decorate("mcpReviewerConfig", reviewerConfig);
+  let interactionAccountId = accountId;
   const oauth = registerMcpOAuth(app, {
     issuer,
     cookieKeys: ["mcp-oauth-test-cookie-key-over-thirty-two-characters"],
@@ -33,7 +37,7 @@ async function fixture(issuer: string, accountId: string) {
       );
       if (request.params.uid !== details.uid) return reply.code(400).send();
       const grant = new oauth.provider.Grant({
-        accountId,
+        accountId: interactionAccountId,
         clientId: String(details.params.client_id),
       });
       grant.addOIDCScope(scopes);
@@ -43,7 +47,7 @@ async function fixture(issuer: string, accountId: string) {
       await oauth.provider.interactionFinished(
         request.raw,
         reply.raw,
-        { login: { accountId, remember: false }, consent: { grantId } },
+        { login: { accountId: interactionAccountId, remember: false }, consent: { grantId } },
         { mergeWithLastSubmission: false },
       );
     },
@@ -53,6 +57,7 @@ async function fixture(issuer: string, accountId: string) {
   return {
     app,
     oauth,
+    setInteractionAccountId(userId: string) { interactionAccountId = userId; },
     inject: (options: InjectOptions) =>
       app.inject({
         ...options,
@@ -102,6 +107,14 @@ async function authorize(instance: OAuthFixture, redirectUri = redirect) {
   const registration = await register(instance);
   expect(registration.statusCode, registration.body).toBe(201);
   const clientId = registration.json<{ client_id: string }>().client_id;
+  return authorizeClient(instance, clientId, redirectUri);
+}
+
+async function authorizeClient(
+  instance: OAuthFixture,
+  clientId: string,
+  redirectUri = redirect,
+) {
   const cookies = new Map<string, string>();
   const request = async (method: "GET" | "POST", url: string) => {
     const response = await instance.inject({
@@ -171,6 +184,8 @@ function refresh(
 describe("Journiful MCP OAuth", () => {
   let local: OAuthFixture;
   let alternate: OAuthFixture;
+  let reviewer: OAuthFixture;
+  let reviewerConfig: ReviewerConfig;
   let accountId: string;
 
   beforeAll(async () => {
@@ -183,12 +198,33 @@ describe("Journiful MCP OAuth", () => {
       })
       .returning();
     accountId = user!.id;
+    await db.insert(users).values({
+      id: REVIEWER_FIXTURE_IDS.reviewer,
+      phoneNumber: "demo:reviewer-account",
+      displayName: "Journiful Reviewer",
+      timezone: "America/New_York",
+    }).onConflictDoNothing();
+    reviewerConfig = {
+      enabled: true,
+      disabledReason: null,
+      passwordHash: "scrypt$32768$8$3$0123456789abcdef0123456789abcdef$" + "0123456789abcdef".repeat(4),
+      databaseUrl: "postgresql://reviewer:secret@localhost/reviewer",
+      migrationUrl: null,
+      oauthClientId: "journiful-reviewer-test-client",
+      oauthRedirectUri: redirect,
+      revision: "reviewer-revision-one",
+    };
     local = await fixture("http://127.0.0.1:8000", accountId);
     alternate = await fixture("http://127.0.0.1:8010", accountId);
+    reviewer = await fixture("http://127.0.0.1:8020", REVIEWER_FIXTURE_IDS.reviewer, reviewerConfig);
   });
 
   afterAll(async () => {
-    await Promise.all([local?.app.close(), alternate?.app.close()]);
+    await db.delete(mcpOAuthRecords).where(and(
+      eq(mcpOAuthRecords.userId, REVIEWER_FIXTURE_IDS.reviewer),
+      eq(mcpOAuthRecords.issuer, "http://127.0.0.1:8020"),
+    ));
+    await Promise.all([local?.app.close(), alternate?.app.close(), reviewer?.app.close()]);
   });
 
   it("publishes matching protected resource and authorization server metadata", async () => {
@@ -512,6 +548,124 @@ describe("Journiful MCP OAuth", () => {
     expect(
       await local.oauth.verifyAccessToken(current.access_token),
     ).toBeNull();
+  });
+
+  it("does not persist a reviewer grant when access is disabled before pending consent", async () => {
+    const host = new URL(reviewer.oauth.issuer).host;
+    const entry = await reviewer.inject({
+      method: "GET",
+      url: authorizationUrl(reviewer, reviewerConfig.oauthClientId!),
+      headers: { host },
+    });
+    expect(entry.statusCode, entry.body).toBe(303);
+    const interactionUrl = new URL(String(entry.headers.location), reviewer.oauth.issuer);
+
+    // Simulate the credential being disabled while the browser is reviewing
+    // consent. The provider's grant write is a second, server-side guard.
+    reviewerConfig.enabled = false;
+    reviewerConfig.revision = null;
+    const denied = await reviewer.inject({
+      method: "POST",
+      url: `${interactionUrl.pathname}${interactionUrl.search}`,
+      headers: { host },
+    });
+    expect(denied.statusCode).not.toBe(303);
+    const [grantCount] = await db.select({ total: count() }).from(mcpOAuthRecords)
+      .where(and(
+        eq(mcpOAuthRecords.issuer, reviewer.oauth.issuer),
+        eq(mcpOAuthRecords.model, "Grant"),
+        eq(mcpOAuthRecords.userId, REVIEWER_FIXTURE_IDS.reviewer),
+      ));
+    expect(grantCount!.total).toBe(0);
+
+    reviewerConfig.enabled = true;
+    reviewerConfig.revision = "reviewer-revision-one";
+  });
+
+  it("binds reviewer codes, grants, access tokens, and refresh tokens to the live revision", async () => {
+    const reviewerClientId = reviewerConfig.oauthClientId!;
+    const pending = await authorizeClient(reviewer, reviewerClientId);
+
+    // A code issued before a rotation cannot be exchanged afterward.
+    reviewerConfig.revision = "reviewer-revision-two";
+    const staleCode = await exchange(reviewer, pending);
+    expect(staleCode.statusCode).toBe(400);
+    expect(staleCode.json()).toMatchObject({ error: "invalid_grant" });
+
+    const current = await authorizeClient(reviewer, reviewerClientId);
+    const issued = await exchange(reviewer, current);
+    expect(issued.statusCode, issued.body).toBe(200);
+    const credentials = issued.json<{
+      access_token: string;
+      refresh_token: string;
+    }>();
+    expect(await reviewer.oauth.verifyAccessToken(credentials.access_token)).toMatchObject({
+      userId: REVIEWER_FIXTURE_IDS.reviewer,
+      clientId: reviewerClientId,
+    });
+
+    const boundRecords = await db.select({
+      model: mcpOAuthRecords.model,
+      revision: mcpOAuthRecords.reviewerRevision,
+    }).from(mcpOAuthRecords).where(and(
+      eq(mcpOAuthRecords.issuer, reviewer.oauth.issuer),
+      eq(mcpOAuthRecords.userId, REVIEWER_FIXTURE_IDS.reviewer),
+    ));
+    expect(boundRecords.length).toBeGreaterThan(0);
+    const tokenRecords = boundRecords.filter((record) =>
+      record.model === "AccessToken" || record.model === "RefreshToken",
+    );
+    expect(tokenRecords.length).toBeGreaterThan(0);
+    expect(tokenRecords.every((record) => record.revision === "reviewer-revision-two")).toBe(true);
+    expect(boundRecords.some((record) =>
+      record.model === "AuthorizationCode" && record.revision === "reviewer-revision-one",
+    )).toBe(true);
+
+    const rotated = await refresh(reviewer, reviewerClientId, credentials.refresh_token);
+    expect(rotated.statusCode, rotated.body).toBe(200);
+    const rotatedCredentials = rotated.json<{ access_token: string; refresh_token: string }>();
+    const grantRow = (await db.select({ key: mcpOAuthRecords.key })
+      .from(mcpOAuthRecords).where(and(
+        eq(mcpOAuthRecords.issuer, reviewer.oauth.issuer),
+        eq(mcpOAuthRecords.model, "Grant"),
+        eq(mcpOAuthRecords.userId, REVIEWER_FIXTURE_IDS.reviewer),
+        eq(mcpOAuthRecords.reviewerRevision, "reviewer-revision-two"),
+      )).limit(1))[0];
+    expect(grantRow).toBeTruthy();
+
+    // loadExistingGrant resolves through the adapter; it must not revive a
+    // grant from an earlier credential revision during a later consent.
+    reviewerConfig.revision = "reviewer-revision-three";
+    expect(await reviewer.oauth.provider.Grant.find(grantRow!.key)).toBeUndefined();
+    expect(await reviewer.oauth.verifyAccessToken(rotatedCredentials.access_token)).toBeNull();
+    const rotatedRefresh = await refresh(reviewer, reviewerClientId, rotatedCredentials.refresh_token);
+    expect(rotatedRefresh.statusCode).toBe(400);
+    expect(rotatedRefresh.json()).toMatchObject({ error: "invalid_grant" });
+
+    reviewerConfig.enabled = false;
+    reviewerConfig.revision = null;
+    expect(await reviewer.oauth.verifyAccessToken(rotatedCredentials.access_token)).toBeNull();
+    const disabledRefresh = await refresh(reviewer, reviewerClientId, credentials.refresh_token);
+    expect(disabledRefresh.statusCode).toBe(400);
+    expect(disabledRefresh.json()).toMatchObject({ error: "invalid_grant" });
+  });
+
+  it("keeps ordinary OAuth grants usable when the reviewer credential rotates", async () => {
+    reviewer.setInteractionAccountId(accountId);
+    const attempt = await authorize(reviewer);
+    const issued = await exchange(reviewer, attempt);
+    expect(issued.statusCode, issued.body).toBe(200);
+    const credentials = issued.json<{
+      access_token: string;
+      refresh_token: string;
+    }>();
+
+    reviewerConfig.revision = "reviewer-revision-after-rotation";
+    expect(await reviewer.oauth.verifyAccessToken(credentials.access_token)).toMatchObject({
+      userId: accountId,
+      clientId: attempt.clientId,
+    });
+    expect((await refresh(reviewer, attempt.clientId, credentials.refresh_token)).statusCode).toBe(200);
   });
 
   it("isolates clients and credentials in both directions and rejects another audience", async () => {

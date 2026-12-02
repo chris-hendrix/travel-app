@@ -7,6 +7,7 @@ import { incrementRateLimitCounter } from "../db/rate-limit-counter.js";
 import { users } from "../db/schema/index.js";
 import { withoutQueryParameters } from "../plugins/query-logger.js";
 import { createOAuthAdapter } from "./oauth-adapter.js";
+import { REVIEWER_FIXTURE_IDS } from "./reviewer-fixtures.js";
 
 const scopes = ["journiful:read", "journiful:write"] as const;
 const scope = scopes.join(" ");
@@ -142,7 +143,21 @@ export function registerMcpOAuth(
   const reviewPhones = new Set(options.reviewPhones);
   const db = app.db;
 
+  function reviewerBinding() {
+    const config = app.mcpReviewerConfig;
+    return {
+      enabled: config?.enabled ?? false,
+      revision: config?.revision ?? null,
+      clientId: config?.oauthClientId ?? null,
+    };
+  }
+
+  const configuredReviewer = reviewerBinding();
+
   async function getAccount(userId: string) {
+    if (userId === REVIEWER_FIXTURE_IDS.reviewer && !reviewerBinding().enabled) {
+      return undefined;
+    }
     const [account] = await db
       .select({
         displayName: users.displayName,
@@ -185,8 +200,19 @@ export function registerMcpOAuth(
     );
 
   const provider = new Provider(issuer, {
-    adapter: createOAuthAdapter(db, issuer),
-    clients: [],
+    adapter: createOAuthAdapter(db, issuer, reviewerBinding),
+    clients: configuredReviewer.enabled && configuredReviewer.clientId && app.mcpReviewerConfig.oauthRedirectUri
+      ? [{
+          client_id: configuredReviewer.clientId,
+          client_name: "Journiful Reviewer",
+          application_type: "native",
+          token_endpoint_auth_method: "none",
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+          redirect_uris: [app.mcpReviewerConfig.oauthRedirectUri],
+          scope,
+        }]
+      : [],
     clientAuthMethods: ["none"],
     clientDefaults: {
       application_type: "native",
@@ -306,7 +332,11 @@ export function registerMcpOAuth(
       const id = ctx.oidc.result?.consent?.grantId;
       return id ? ctx.oidc.provider.Grant.find(id) : undefined;
     },
-    async findAccount(_ctx, userId) {
+    async findAccount(ctx, userId) {
+      if (
+        userId === REVIEWER_FIXTURE_IDS.reviewer &&
+        ctx.oidc.client?.clientId !== reviewerBinding().clientId
+      ) return undefined;
       if (!(await getAccount(userId))) return undefined;
       return { accountId: userId, claims: async () => ({ sub: userId }) };
     },
@@ -482,6 +512,10 @@ export function registerMcpOAuth(
           !access.clientId
         )
           return null;
+        if (access.accountId === REVIEWER_FIXTURE_IDS.reviewer) {
+          const binding = reviewerBinding();
+          if (!binding.enabled || access.clientId !== binding.clientId) return null;
+        }
         const grant = await provider.Grant.find(access.grantId);
         if (
           !grant ||

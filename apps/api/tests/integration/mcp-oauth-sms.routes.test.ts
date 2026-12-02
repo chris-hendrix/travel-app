@@ -179,7 +179,6 @@ describe("Journiful MCP SMS account linking", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await app.db.delete(users).where(eq(users.id, REVIEWER_FIXTURE_IDS.reviewer));
     await app.close();
   });
 

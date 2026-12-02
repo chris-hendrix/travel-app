@@ -1,8 +1,17 @@
 import { createHash } from "node:crypto";
-import { and, eq, gt, isNull, lt, or } from "drizzle-orm";
+import { and, eq, gt, isNull, lt, ne, or } from "drizzle-orm";
 import { errors, type Adapter, type AdapterPayload } from "oidc-provider";
 import type { FastifyInstance } from "fastify";
 import { mcpOAuthRecords } from "../db/schema/index.js";
+import { REVIEWER_FIXTURE_IDS } from "./reviewer-fixtures.js";
+
+export interface OAuthReviewerBinding {
+  enabled: boolean;
+  revision: string | null;
+  clientId: string | null;
+}
+
+type ReviewerBindingProvider = () => OAuthReviewerBinding;
 
 const bearerModels = new Set([
   "AccessToken",
@@ -11,7 +20,15 @@ const bearerModels = new Set([
 ]);
 const clientLifetime = 365 * 24 * 60 * 60;
 
-export function createOAuthAdapter(db: FastifyInstance["db"], issuer: string) {
+export function createOAuthAdapter(
+  db: FastifyInstance["db"],
+  issuer: string,
+  reviewerBinding: ReviewerBindingProvider = () => ({
+    enabled: false,
+    revision: null,
+    clientId: null,
+  }),
+) {
   return (model: string): Adapter => {
     const isBearer = bearerModels.has(model);
     const key = (id: string) =>
@@ -36,11 +53,25 @@ export function createOAuthAdapter(db: FastifyInstance["db"], issuer: string) {
         .select({
           payload: mcpOAuthRecords.payload,
           consumedAt: mcpOAuthRecords.consumedAt,
+          userId: mcpOAuthRecords.userId,
+          reviewerRevision: mcpOAuthRecords.reviewerRevision,
         })
         .from(mcpOAuthRecords)
         .where(and(namespace, match, active()))
         .limit(1);
       if (!row) return undefined;
+      const accountId = row.userId ?? row.payload.accountId;
+      const binding = reviewerBinding();
+      if (accountId === REVIEWER_FIXTURE_IDS.reviewer) {
+        if (
+          !binding.enabled ||
+          !binding.revision ||
+          row.reviewerRevision !== binding.revision ||
+          (model !== "Session" && row.payload.clientId !== binding.clientId)
+        ) return undefined;
+      } else if (row.reviewerRevision !== null) {
+        return undefined;
+      }
       return {
         ...row.payload,
         ...(isBearer ? { jti: id } : undefined),
@@ -62,6 +93,21 @@ export function createOAuthAdapter(db: FastifyInstance["db"], issuer: string) {
               ),
             );
         }
+        const accountId = payload.accountId;
+        const binding = reviewerBinding();
+        let reviewerRevision: string | null = null;
+        if (accountId === REVIEWER_FIXTURE_IDS.reviewer) {
+          if (
+            !binding.enabled ||
+            !binding.revision ||
+            (model !== "Session" && payload.clientId !== binding.clientId)
+          ) {
+            throw new errors.InvalidGrant("reviewer authorization is no longer valid");
+          }
+          reviewerRevision = binding.revision;
+        } else if (payload.reviewerRevision) {
+          throw new errors.InvalidGrant("invalid reviewer authorization");
+        }
         const lifetime = model === "Client" ? clientLifetime : expiresIn;
         const record = {
           payload: isBearer ? { ...payload, jti: undefined } : payload,
@@ -69,6 +115,7 @@ export function createOAuthAdapter(db: FastifyInstance["db"], issuer: string) {
           userCode: payload.userCode ?? null,
           grantId: payload.grantId ?? null,
           userId: payload.accountId ?? null,
+          reviewerRevision,
           expiresAt:
             lifetime === undefined
               ? null
@@ -110,10 +157,32 @@ export function createOAuthAdapter(db: FastifyInstance["db"], issuer: string) {
       async consume(id) {
         // The provider checks a loaded model first. Claim again in the database
         // so parallel requests cannot both consume the same code or refresh token.
+        const binding = reviewerBinding();
+        const currentRevision = binding.enabled && binding.clientId && binding.revision
+          ? binding.revision
+          : null;
+        const ordinaryRecord = and(
+          or(
+            isNull(mcpOAuthRecords.userId),
+            ne(mcpOAuthRecords.userId, REVIEWER_FIXTURE_IDS.reviewer),
+          ),
+          isNull(mcpOAuthRecords.reviewerRevision),
+        );
+        const reviewerRecord = currentRevision
+          ? and(
+              eq(mcpOAuthRecords.userId, REVIEWER_FIXTURE_IDS.reviewer),
+              eq(mcpOAuthRecords.reviewerRevision, currentRevision),
+            )
+          : undefined;
         const [claimed] = await db
           .update(mcpOAuthRecords)
           .set({ consumedAt: new Date() })
-          .where(and(matchId(id), active(), isNull(mcpOAuthRecords.consumedAt)))
+          .where(and(
+            matchId(id),
+            active(),
+            isNull(mcpOAuthRecords.consumedAt),
+            reviewerRecord ? or(reviewerRecord, ordinaryRecord) : ordinaryRecord,
+          ))
           .returning({ key: mcpOAuthRecords.key });
         if (claimed) return;
 
