@@ -150,10 +150,13 @@ export async function buildApp(
   // Register database plugin
   await app.register(databasePlugin);
 
-  // The reviewer database is optional: a missing, stale, or inaccessible demo
-  // must not prevent the ordinary API or MCP server from starting.
-  if (app.config.MCP_ENABLED && app.mcpReviewerConfig.enabled) {
-    const reviewerRuntime = await createReviewerDatabaseRuntime(app.mcpReviewerConfig.databaseUrl ?? "");
+  // Keep the isolated database runtime available for retention cleanup even
+  // when reviewer login is disabled. Every OAuth, MCP and browser entry point
+  // still requires the separately validated `mcpReviewerConfig.enabled`.
+  // A missing, stale, or inaccessible optional database must not affect the
+  // ordinary API or MCP server.
+  if (app.config.MCP_REVIEWER_DATABASE_URL.trim()) {
+    const reviewerRuntime = await createReviewerDatabaseRuntime(app.config.MCP_REVIEWER_DATABASE_URL);
     app.decorate("mcpReviewerRuntime", reviewerRuntime);
     app.addHook("onClose", async () => reviewerRuntime.close());
     if (!reviewerRuntime.available) {

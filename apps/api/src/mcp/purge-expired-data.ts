@@ -45,3 +45,21 @@ export async function purgeExpiredMcpData(db: AppDatabase, now = new Date()) {
     scrubbedProposals: scrubbed,
   };
 }
+
+/**
+ * Purge the live OAuth/control database and the optional isolated reviewer
+ * database. The reviewer DB is supplied by storage availability, not by the
+ * password-enabled flag, so retention keeps running while reviewer login is
+ * disabled.
+ */
+export async function purgeMcpDatabases(
+  controlDb: AppDatabase,
+  reviewerDb: AppDatabase | undefined,
+  now = new Date(),
+) {
+  const control = await purgeExpiredMcpData(controlDb, now);
+  const reviewer = reviewerDb && reviewerDb !== controlDb
+    ? await purgeExpiredMcpData(reviewerDb, now)
+    : null;
+  return { control, reviewer };
+}

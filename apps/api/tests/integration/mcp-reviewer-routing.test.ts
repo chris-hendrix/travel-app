@@ -11,6 +11,7 @@ import { env } from "@/config/env.js";
 import { members, mcpOAuthBrowserStates, mcpOAuthRecords, mcpReviewerMetadata, mcpWriteProposals, trips, users } from "@/db/schema/index.js";
 import { createReviewerSession, reviewerSessionCookie } from "@/mcp/reviewer-auth.js";
 import { createMcpProposal } from "@/mcp/proposal-tools.js";
+import { purgeMcpDatabases } from "@/mcp/purge-expired-data.js";
 import { createReviewerServices } from "@/mcp/reviewer-runtime.js";
 import { createReviewerFixtureIds, REVIEWER_FIXTURE_IDS, seedReviewerDemoFixture } from "@/mcp/reviewer-fixtures.js";
 import { buildTestApp } from "../helpers.js";
@@ -454,5 +455,37 @@ describe("MCP reviewer runtime routing", () => {
     });
     expect(listSignIn.statusCode, listSignIn.body).toBe(200);
     expect(listSignIn.json().returnTo).toBe("/mcp/demo-trip");
+  });
+
+  it("purges expired reviewer and control proposals when reviewer login is disabled", async () => {
+    const now = new Date("2000-01-02T00:00:00.000Z");
+    const expiredAt = new Date("1999-12-31T00:00:00.000Z");
+    const liveAt = new Date("2000-01-03T00:00:00.000Z");
+    const controlExpiredId = randomUUID();
+    const controlActiveId = randomUUID();
+    const reviewerExpiredId = randomUUID();
+
+    await app.db.insert(mcpWriteProposals).values([
+      { id: controlExpiredId, actorId: demoUserId, tripId: liveDuplicateTripId, kind: "import_event", payload: { phone: "+12145550123" }, expiresAt: expiredAt },
+      { id: controlActiveId, actorId: demoUserId, tripId: liveDuplicateTripId, kind: "import_event", payload: { name: "Keep live proposal" }, expiresAt: liveAt },
+    ]);
+    await demoDb.insert(mcpWriteProposals).values({
+      id: reviewerExpiredId,
+      actorId: demoUserId,
+      tripId: demoTripId,
+      kind: "import_event",
+      payload: { reservation: "private reviewer data" },
+      expiresAt: expiredAt,
+    });
+
+    const wasEnabled = app.mcpReviewerConfig.enabled;
+    app.mcpReviewerConfig.enabled = false;
+    const result = await purgeMcpDatabases(app.db, app.mcpReviewerRuntime?.db, now);
+    app.mcpReviewerConfig.enabled = wasEnabled;
+
+    expect(result.reviewer?.deletedProposals).toBeGreaterThanOrEqual(1);
+    expect(await app.db.query.mcpWriteProposals.findFirst({ where: eq(mcpWriteProposals.id, controlExpiredId) })).toBeUndefined();
+    expect(await app.db.query.mcpWriteProposals.findFirst({ where: eq(mcpWriteProposals.id, controlActiveId) })).toBeDefined();
+    expect(await demoDb.query.mcpWriteProposals.findFirst({ where: eq(mcpWriteProposals.id, reviewerExpiredId) })).toBeUndefined();
   });
 });

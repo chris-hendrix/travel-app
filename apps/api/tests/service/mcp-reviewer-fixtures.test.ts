@@ -9,7 +9,12 @@ import {
   users,
 } from "@/db/schema/index.js";
 import { createReviewerServices } from "@/mcp/reviewer-runtime.js";
-import { createReviewerFixtureIds, seedReviewerDemoFixture } from "@/mcp/reviewer-fixtures.js";
+import {
+  assertReviewerResetAllowed,
+  createReviewerFixtureIds,
+  resetReviewerDemoFixture,
+  seedReviewerDemoFixture,
+} from "@/mcp/reviewer-fixtures.js";
 
 const services = createReviewerServices(db);
 const fixtureIds = createReviewerFixtureIds();
@@ -55,6 +60,12 @@ describe("MCP reviewer fixture and domain services", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("requires disabled login and an explicit drain confirmation before reset", () => {
+    expect(() => assertReviewerResetAllowed("scrypt$hash", true)).toThrow(/Remove MCP_REVIEWER_PASSWORD_HASH/);
+    expect(() => assertReviewerResetAllowed("  ", false)).toThrow(/drained/);
+    expect(() => assertReviewerResetAllowed("  ", true)).not.toThrow();
   });
 
   it("seeds a ready-to-use trip and eligible synthetic mutual", async () => {
@@ -149,5 +160,19 @@ describe("MCP reviewer fixture and domain services", () => {
       localQueueStubCalls: 0,
     });
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("resets only the marked fixture records and reseeds idempotently", async () => {
+    await seedReviewerDemoFixture(db, fixtureIds);
+    await resetReviewerDemoFixture(db, fixtureIds);
+    await resetReviewerDemoFixture(db, fixtureIds);
+
+    const seededTrips = await db.select({ id: trips.id, name: trips.name }).from(trips)
+      .where(inArray(trips.id, fixtureTripIds));
+    expect(seededTrips).toHaveLength(2);
+    expect(seededTrips.find(({ id }) => id === fixtureIds.trip)?.name).toBe("Portside Weekend");
+    if (createdTripId) {
+      expect(await db.query.trips.findFirst({ where: eq(trips.id, createdTripId) })).toBeUndefined();
+    }
   });
 });

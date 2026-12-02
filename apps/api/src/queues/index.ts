@@ -25,7 +25,7 @@ import {
 import { handleDlq } from "./workers/dlq.worker.js";
 import { S3StorageService } from "@/services/storage.service.js";
 import { purgeExpiredPlaceCache } from "@/services/place-cache.service.js";
-import { purgeExpiredMcpData } from "@/mcp/purge-expired-data.js";
+import { purgeMcpDatabases } from "@/mcp/purge-expired-data.js";
 
 /**
  * Queue workers plugin
@@ -309,7 +309,9 @@ export default fp(
     await boss.createQueue(QUEUE.MCP_PROPOSALS_PURGE);
     await boss.schedule(QUEUE.MCP_PROPOSALS_PURGE, "*/15 * * * *");
     await boss.work(QUEUE.MCP_PROPOSALS_PURGE, async () => {
-      const result = await purgeExpiredMcpData(fastify.db);
+      const reviewerRuntime = fastify.mcpReviewerRuntime;
+      const reviewerDb = reviewerRuntime?.available ? reviewerRuntime.db : undefined;
+      const result = await purgeMcpDatabases(fastify.db, reviewerDb);
       fastify.log.info(result, "MCP data purge completed");
     });
 

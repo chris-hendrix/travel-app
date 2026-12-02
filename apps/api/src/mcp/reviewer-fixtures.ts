@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq, inArray, sql } from "drizzle-orm";
+import { eq, inArray, or, sql } from "drizzle-orm";
 import type { AppDatabase } from "@/types/index.js";
 import {
   accommodations,
@@ -7,6 +7,7 @@ import {
   members,
   memberTravel,
   mcpReviewerMetadata,
+  mcpWriteProposals,
   savedPlaces,
   trips,
   users,
@@ -49,6 +50,15 @@ export interface ReviewerDemoFixture {
   mutualUserId: string;
   travelerIds: [string, string];
   ids: ReviewerFixtureIds;
+}
+
+export function assertReviewerResetAllowed(passwordHash: string, confirmedDrained: boolean): void {
+  if (passwordHash.trim()) {
+    throw new Error("Remove MCP_REVIEWER_PASSWORD_HASH before resetting reviewer data.");
+  }
+  if (!confirmedDrained) {
+    throw new Error("Confirm reviewer login is disabled and all API instances have drained.");
+  }
 }
 
 function dateOnly(daysFromToday: number): string {
@@ -278,4 +288,50 @@ export async function seedReviewerDemoFixture(
     travelerIds: [ids.travelerOne, ids.travelerTwo],
     ids,
   };
+}
+
+/**
+ * Restore the dedicated reviewer database to its original sample state.
+ * Caller must verify that login is disabled and in-flight requests have
+ * drained. The marker check makes this destructive operation refuse an
+ * unmarked database; the runtime separately verifies isolation from live DB.
+ */
+export async function resetReviewerDemoFixture(
+  database: AppDatabase,
+  ids: ReviewerFixtureIds = REVIEWER_FIXTURE_IDS,
+): Promise<ReviewerDemoFixture> {
+  const [marker] = await database
+    .select({ marker: mcpReviewerMetadata.marker })
+    .from(mcpReviewerMetadata)
+    .where(eq(mcpReviewerMetadata.id, "reviewer"))
+    .limit(1);
+  if (marker?.marker !== REVIEWER_MARKER) {
+    throw new Error("Reviewer reset refused an unmarked database.");
+  }
+
+  const fixtureTripIds = [ids.trip, ids.connectionTrip];
+  const fixtureUserIds = [ids.reviewer, ids.travelerOne, ids.travelerTwo, ids.mutual];
+  await database.transaction(async (tx) => {
+    const ownedTrips = await tx.select({ id: trips.id }).from(trips)
+      .where(or(
+        inArray(trips.id, fixtureTripIds),
+        inArray(trips.createdBy, fixtureUserIds),
+      ));
+    const ownedTripIds = ownedTrips.map(({ id }) => id);
+    await tx.delete(mcpWriteProposals).where(or(
+      inArray(mcpWriteProposals.actorId, fixtureUserIds),
+      inArray(mcpWriteProposals.tripId, ownedTripIds.length ? ownedTripIds : fixtureTripIds),
+    ));
+    await tx.delete(trips).where(or(
+      inArray(trips.id, fixtureTripIds),
+      inArray(trips.createdBy, fixtureUserIds),
+    ));
+    await tx.delete(users).where(inArray(users.id, [
+      ids.reviewer,
+      ids.travelerOne,
+      ids.travelerTwo,
+      ids.mutual,
+    ]));
+  });
+  return seedReviewerDemoFixture(database, ids);
 }

@@ -182,6 +182,70 @@ account flows for sign-in/signup, consent, a scoped tool call, and Profile
 disconnect; confirm an existing connection still works. Monitor signup,
 429 responses, invitation jobs, Twilio sends, and API errors during the smoke.
 
+##### OpenAI reviewer demo account
+
+The reviewer demo is separate from ordinary phone sign-in and ordinary MCP
+accounts. `MCP_REVIEWER_DATABASE_URL` must point to a dedicated PostgreSQL
+database with its reviewer marker and migrations; its runtime role must not
+have `CONNECT` on the live application database, and the two URLs must never resolve
+to the same database. Keep `MCP_REVIEWER_MIGRATION_URL` out of the API service
+and use it only for `pnpm --filter @journiful/api db:migrate:reviewer` during
+provisioning. Do not put production provider credentials or real user data in
+the reviewer database.
+
+To activate access, first migrate the isolated database, then run the reset
+command from the API service environment while reviewer login is off. The
+reset seeds the isolated sample trip:
+
+```sh
+pnpm --filter @journiful/api mcp:admin reviewer-reset --confirm-disabled-drained
+```
+
+The command refuses a configured password verifier, requires the explicit
+confirmation flag, verifies the isolated database marker and boundary, and
+restores the fixed non-dialable reviewer identity in the live control database.
+It removes only that identity's OAuth grants/tokens and reviewer browser states
+(including unfinished reviewer-alias sign-ins and reserved return states),
+then replaces reviewer-owned trips and proposals in the isolated database with
+the repeatable sample trip. Ordinary users and OAuth grants are preserved. Run
+it only after setting `MCP_REVIEWER_PASSWORD_HASH` blank and draining all API
+instances; the reset intentionally fails closed if the old verifier remains.
+
+Create a high-entropy password (at least 128 bits; 24 or more printable
+characters) and its supported scrypt verifier on a trusted local terminal. This
+prints the password and verifier once; do not run it in CI or a recorded/shared
+terminal, and copy both directly into their private destinations without saving
+them to a repo or file:
+
+```sh
+node --input-type=module -e 'import { randomBytes, scryptSync } from "node:crypto"; const password = randomBytes(24).toString("base64url"); const salt = randomBytes(16); const key = scryptSync(password, salt, 32, { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 }); console.log(`Reviewer password (private): ${password}`); console.log(`MCP_REVIEWER_PASSWORD_HASH=scrypt$32768$8$3$${salt.toString("hex")}$${key.toString("hex")}`);'
+```
+
+Give the plaintext only to the authorized reviewer. In OpenAI's private
+reviewer credentials form, provide the fixed reviewer phone alias
+`+12025550147` for the OAuth phone step and the generated password for the
+password step. The demo app-link sign-in asks only for the password because
+the link already identifies the reviewer. Store only the verifier in the sealed
+`MCP_REVIEWER_PASSWORD_HASH` Railway variable. Keep the plaintext out of
+Railway, shell arguments, source control, tickets, and logs. Set the reviewer
+OAuth client ID and exact redirect URI from the OpenAI app registration,
+configure the dedicated reviewer DB URL, then enable reviewer access and
+deploy. Verify a fresh login, a demo trip read, and a write approval. Reuse of
+the same verifier after reset is prohibited: generate a new password and
+verifier before re-enabling so the derived credential revision changes,
+invalidating old stateless browser cookies.
+
+For rollback or credential exposure, blank `MCP_REVIEWER_PASSWORD_HASH`,
+deploy, and wait for all API instances to drain. Reviewer web login and its
+browser/API access then stay disabled while normal MCP access can remain on.
+Keep `MCP_REVIEWER_DATABASE_URL` configured during the retention period: the
+existing 15-minute cleanup job continues purging expired reviewer proposals,
+OAuth data, and browser states even without a password. After the desired
+retention period, remove the DB URL to stop connecting to the isolated store;
+delete that database separately when it is no longer needed. To rotate access,
+disable and drain, run the reset command, generate a new password/verifier,
+update the private reviewer credential record and sealed variable, then deploy.
+
 Current abuse limits, enforced by shared database counters where noted:
 
 | Operation | Limit |
