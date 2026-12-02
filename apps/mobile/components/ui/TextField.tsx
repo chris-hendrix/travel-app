@@ -38,6 +38,7 @@ export function TextField({
   maxLength,
   autoComplete,
   textContentType,
+  secureTextEntry,
   centered,
 }: {
   /**
@@ -79,6 +80,8 @@ export function TextField({
    *  one thing a thumb is bad at. */
   autoComplete?: TextInputProps["autoComplete"];
   textContentType?: TextInputProps["textContentType"];
+  /** Mask a private credential while retaining platform paste and autofill. */
+  secureTextEntry?: boolean;
   /**
    * One short value, read as a unit: six digits of a code, centred and
    * tracked. Not a size, a shape. And not a narrower box either: every
@@ -161,6 +164,7 @@ export function TextField({
           maxLength={maxLength}
           autoComplete={autoComplete}
           textContentType={textContentType}
+          secureTextEntry={secureTextEntry}
           // The label is drawn above the box rather than bound to it, so
           // the box carries it too: without this the input's name is the
           // placeholder, and a screen reader reading two fields on one

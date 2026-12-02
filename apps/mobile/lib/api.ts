@@ -144,20 +144,27 @@ async function toApiError(response: Response): Promise<ApiError> {
  * responses, `TimeoutError` past the timeout, `NetworkError` for
  * anything else.
  */
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(
+  path: string,
+  init: RequestInit | undefined,
+  token: string | null,
+  options: {
+    credentials?: RequestCredentials;
+    recoverUnauthorized: boolean;
+    stripAuthorization?: boolean;
+  },
+): Promise<T> {
   const base = apiBase();
-  // Dynamic on purpose — see the module doc comment.
-  const { getToken } = await import("@/lib/session");
-  const token = await getToken();
-
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     const headers = new Headers(init?.headers);
     if (token) headers.set("Authorization", `Bearer ${token}`);
+    else if (options.stripAuthorization) headers.delete("Authorization");
     const response = await fetch(`${base}${path}`, {
       ...init,
       headers,
+      ...(options.credentials ? { credentials: options.credentials } : {}),
       signal: controller.signal,
     });
     if (!response.ok) {
@@ -171,7 +178,12 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
       // there is no session left to end, and the recovery listener
       // would only run sign-out again on every anonymous 401 the app
       // makes on its way to sign-in.
-      if (failure.status === 401 && token && path !== SIGN_OUT_PATH) {
+      if (
+        options.recoverUnauthorized &&
+        failure.status === 401 &&
+        token &&
+        path !== SIGN_OUT_PATH
+      ) {
         void handleUnauthorized();
       }
       throw failure;
@@ -187,4 +199,25 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  // Dynamic on purpose — see the module doc comment.
+  const { getToken } = await import("@/lib/session");
+  return request(path, init, await getToken(), { recoverUnauthorized: true });
+}
+
+/**
+ * Reviewer-only cookie requests use the separate demo session. They never
+ * read or attach the app's bearer token, and their 401s never sign the app
+ * out. `credentials: include` lets the API's scoped HttpOnly cookie travel.
+ */
+export function reviewerApiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  headers.delete("Authorization");
+  return request(path, { ...init, headers }, null, {
+    credentials: "include",
+    recoverUnauthorized: false,
+    stripAuthorization: true,
+  });
 }

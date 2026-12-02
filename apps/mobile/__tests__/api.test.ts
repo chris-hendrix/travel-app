@@ -9,6 +9,7 @@ import {
   TimeoutError,
   apiFetch,
   onUnauthorized,
+  reviewerApiFetch,
 } from "@/lib/api";
 import { isFlightNumber, lookupFlight, normalizeFlightNumber, formatFlightNumber } from "@/lib/flights";
 
@@ -232,6 +233,31 @@ describe("apiFetch", () => {
     await expect(apiFetch("/me")).rejects.toBeInstanceOf(ApiError);
     await new Promise((resolve) => setTimeout(resolve, 0));
 
+    expect(mockedClearToken).not.toHaveBeenCalled();
+    expect(notified).not.toHaveBeenCalled();
+  });
+});
+
+describe("reviewerApiFetch", () => {
+  it("uses only the scoped cookie and leaves the app bearer session alone on 401", async () => {
+    mockedGetToken.mockResolvedValue("normal-app-token");
+    const seen: Array<{ url: string; init?: RequestInitLike }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInitLike = {}) => {
+      seen.push({ url, init });
+      return { ok: false, status: 401, json: async () => ({}) } as Response;
+    }));
+    const notified = vi.fn();
+    unsubscribe401 = onUnauthorized(notified);
+
+    await expect(reviewerApiFetch("/mcp/reviewer/trips", {
+      headers: { Authorization: "Bearer injected-app-token" },
+    })).rejects.toMatchObject({ status: 401 });
+
+    const init = seen[0]!.init!;
+    expect(seen[0]!.url).toBe("http://api.test/api/mcp/reviewer/trips");
+    expect(init.credentials).toBe("include");
+    expect(new Headers(init.headers).get("Authorization")).toBeNull();
+    expect(mockedGetToken).not.toHaveBeenCalled();
     expect(mockedClearToken).not.toHaveBeenCalled();
     expect(notified).not.toHaveBeenCalled();
   });
