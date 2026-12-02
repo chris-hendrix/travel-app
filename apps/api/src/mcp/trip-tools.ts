@@ -1,7 +1,6 @@
 import { createTripSchema, updateTripSchema, cursorPaginationSchema } from "@journiful/shared/schemas";
-import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
+import { McpToolError, type McpToolApp, type McpToolRegistry } from "./tool-registry.js";
 
 const tripIdSchema = z.string().uuid();
 const listSchema = cursorPaginationSchema.extend({ query: z.string().trim().max(100).optional() }).strict();
@@ -32,7 +31,7 @@ const annotations = {
 } as const;
 const writeAnnotations = { ...annotations, readOnlyHint: false, idempotentHint: false };
 
-function tripUrl(app: FastifyInstance, tripId: string) {
+function tripUrl(app: McpToolApp, tripId: string) {
   const origin = app.config.FRONTEND_URL.split(",")[0]?.trim() || "https://journiful.app";
   const url = new URL("/trips/detail", origin);
   url.searchParams.set("id", tripId);

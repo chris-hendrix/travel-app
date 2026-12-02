@@ -2,15 +2,14 @@ import {
   createEventSchema, updateEventSchema,
   createAccommodationSchema, updateAccommodationSchema,
 } from "@journiful/shared/schemas";
-import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
+import { McpToolError, type McpToolApp, type McpToolRegistry } from "./tool-registry.js";
 
 const id = z.string().uuid();
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 const write = { ...read, readOnlyHint: false, idempotentHint: false } as const;
 
-async function requireItineraryAccess(app: FastifyInstance, userId: string, tripId: string, notFoundCode = "TRIP_NOT_FOUND", label = "Trip") {
+async function requireItineraryAccess(app: McpToolApp, userId: string, tripId: string, notFoundCode = "TRIP_NOT_FOUND", label = "Trip") {
   const trip = await app.tripService.getTripById(tripId, userId);
   if (!trip) throw new McpToolError(notFoundCode, `${label} not found.`);
   if (!trip.isOrganizer && trip.isPreview) throw new McpToolError("PREVIEW_ACCESS_ONLY", "Full itinerary access requires Going RSVP status.");

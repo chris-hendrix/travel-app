@@ -4,14 +4,36 @@ import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { z } from "zod";
 import { incrementRateLimitCounter } from "@/db/rate-limit-counter.js";
+import type { AppDatabase } from "@/types/index.js";
 
 export type McpScope = "journiful:read" | "journiful:write";
 
+/** The only Fastify services the MCP tool handlers are allowed to use. */
+export interface McpToolApp {
+  db: AppDatabase;
+  controlDb: AppDatabase;
+  log: FastifyInstance["log"];
+  config: Pick<FastifyInstance["config"], "FRONTEND_URL" | "GOOGLE_MAPS_API_KEY">;
+  tripService: FastifyInstance["tripService"];
+  eventService: FastifyInstance["eventService"];
+  accommodationService: FastifyInstance["accommodationService"];
+  memberTravelService: FastifyInstance["memberTravelService"];
+  savedPlaceService: FastifyInstance["savedPlaceService"];
+  permissionsService: FastifyInstance["permissionsService"];
+  mutualsService: FastifyInstance["mutualsService"];
+  placeCache: FastifyInstance["placeCache"];
+  invitationService: FastifyInstance["invitationService"];
+  flightService: FastifyInstance["flightService"];
+  isReviewer: boolean;
+  mcpOAuth?: Pick<NonNullable<FastifyInstance["mcpOAuth"]>, "issuer">;
+}
+
 export interface McpToolContext {
-  app: FastifyInstance;
+  app: McpToolApp;
   userId: string;
   clientId: string;
   grantId: string;
+  accountType: "user" | "reviewer";
 }
 
 interface ToolOptions<Schema extends z.ZodObject> {

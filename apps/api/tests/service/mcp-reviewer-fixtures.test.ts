@@ -9,10 +9,11 @@ import {
   users,
 } from "@/db/schema/index.js";
 import { createReviewerServices } from "@/mcp/reviewer-runtime.js";
-import { REVIEWER_FIXTURE_IDS, seedReviewerDemoFixture } from "@/mcp/reviewer-fixtures.js";
+import { createReviewerFixtureIds, seedReviewerDemoFixture } from "@/mcp/reviewer-fixtures.js";
 
 const services = createReviewerServices(db);
-const fixtureTripIds = [REVIEWER_FIXTURE_IDS.trip, REVIEWER_FIXTURE_IDS.connectionTrip];
+const fixtureIds = createReviewerFixtureIds();
+const fixtureTripIds = [fixtureIds.trip, fixtureIds.connectionTrip];
 let createdTripId: string | undefined;
 
 function dateOnly(daysFromToday: number): string {
@@ -44,10 +45,10 @@ describe("MCP reviewer fixture and domain services", () => {
       .delete(trips)
       .where(inArray(trips.id, createdTripId ? [...fixtureTripIds, createdTripId] : fixtureTripIds));
     await db.delete(users).where(inArray(users.id, [
-      REVIEWER_FIXTURE_IDS.reviewer,
-      REVIEWER_FIXTURE_IDS.travelerOne,
-      REVIEWER_FIXTURE_IDS.travelerTwo,
-      REVIEWER_FIXTURE_IDS.mutual,
+      fixtureIds.reviewer,
+      fixtureIds.travelerOne,
+      fixtureIds.travelerTwo,
+      fixtureIds.mutual,
     ]));
     await db.delete(mcpReviewerMetadata).where(eq(mcpReviewerMetadata.id, "reviewer"));
   });
@@ -57,16 +58,16 @@ describe("MCP reviewer fixture and domain services", () => {
   });
 
   it("seeds a ready-to-use trip and eligible synthetic mutual", async () => {
-    const fixture = await seedReviewerDemoFixture(db);
+    const fixture = await seedReviewerDemoFixture(db, fixtureIds);
 
     const trip = await services.tripService.getTripById(fixture.tripId, fixture.userId);
     const tripEvents = await services.eventService.getEventsByTrip(fixture.tripId);
     const stays = await services.accommodationService.getAccommodationsByTrip(fixture.tripId);
     const traveler = await db.query.members.findFirst({
-      where: eq(members.id, REVIEWER_FIXTURE_IDS.reviewerMember),
+      where: eq(members.id, fixtureIds.reviewerMember),
     });
     const travel = await db.query.memberTravel.findMany({
-      where: eq(memberTravel.memberId, REVIEWER_FIXTURE_IDS.reviewerMember),
+      where: eq(memberTravel.memberId, fixtureIds.reviewerMember),
     });
     const places = await services.savedPlaceService.getSavedPlacesByTrip(
       fixture.tripId,
@@ -96,7 +97,7 @@ describe("MCP reviewer fixture and domain services", () => {
   it("uses the existing services for demo writes without external effects", async () => {
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
-    const fixture = await seedReviewerDemoFixture(db);
+    const fixture = await seedReviewerDemoFixture(db, fixtureIds);
     const trip = await services.tripService.createTrip(fixture.userId, {
       name: "MCP-created harbor days",
       destination: "Portland, Maine",
@@ -144,6 +145,8 @@ describe("MCP reviewer fixture and domain services", () => {
       notificationAttempts: 0,
       storageAttempts: 0,
       placeProviderCalls: 0,
+      smsAttempts: 0,
+      localQueueStubCalls: 0,
     });
     expect(fetchSpy).not.toHaveBeenCalled();
   });

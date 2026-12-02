@@ -1,5 +1,4 @@
 import { and, eq, gt, isNull, or } from "drizzle-orm";
-import type { FastifyInstance } from "fastify";
 import { memberTravel, members, mcpOAuthRecords, mcpWriteProposals, trips, users } from "@/db/schema/index.js";
 import { createInvitationsSchema, createEventSchema, createAccommodationSchema, createMemberTravelSchema } from "@journiful/shared/schemas";
 import type { CreateAccommodationInput, CreateEventInput, CreateInvitationsInput, CreateMemberTravelInput, UpdateMemberTravelInput } from "@journiful/shared/schemas";
@@ -7,11 +6,13 @@ import type { EventService } from "@/services/event.service.js";
 import type { AccommodationService } from "@/services/accommodation.service.js";
 import type { MemberTravelService } from "@/services/member-travel.service.js";
 import type { InvitationService } from "@/services/invitation.service.js";
+import type { AppDatabase, AppTransaction } from "@/types/index.js";
 import { z } from "zod";
 import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
 import { mcpApprovalReplayCutoff, minimalMcpOutcome } from "./approval-retention.js";
 import { MemberTravelConflictError } from "@/errors.js";
 import { lockMcpAccount } from "@/mcp/revoke-account.js";
+import type { FastifyInstance } from "fastify";
 
 const id = z.string().uuid();
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
@@ -30,8 +31,14 @@ const proposalInput = z.strictObject({
   }
 });
 
+type McpProposalApp = Pick<FastifyInstance, "db"> & {
+  controlDb?: AppDatabase;
+  config: Pick<FastifyInstance["config"], "FRONTEND_URL">;
+  mcpOAuth?: Pick<NonNullable<FastifyInstance["mcpOAuth"]>, "issuer">;
+};
+
 export async function createMcpProposal(
-  app: FastifyInstance,
+  app: McpProposalApp,
   actorId: string,
   grantId: string,
   tripId: string,
@@ -41,7 +48,10 @@ export async function createMcpProposal(
   const expiresAt = new Date(Date.now() + 20 * 60 * 1000);
   const issuer = app.mcpOAuth?.issuer;
   if (!issuer) throw new McpToolError("MCP_CONNECTION_REVOKED", "Reconnect Journiful to continue.");
-  const [proposal] = await app.db.transaction(async (tx) => {
+  // Direct callers that use the live Fastify app predate the explicit control
+  // DB runtime. In that case, grant checks and proposal writes share app.db.
+  const controlDb = app.controlDb ?? app.db;
+  const verifyGrant = async (tx: AppTransaction) => {
     if (!await lockMcpAccount(tx, actorId)) {
       throw new McpToolError("MCP_CONNECTION_REVOKED", "Reconnect Journiful to continue.");
     }
@@ -64,8 +74,22 @@ export async function createMcpProposal(
     if (!account || !grant) {
       throw new McpToolError("MCP_CONNECTION_REVOKED", "Reconnect Journiful to continue.");
     }
-    return tx.insert(mcpWriteProposals).values({ actorId, tripId, kind, payload, expiresAt }).returning({ id: mcpWriteProposals.id });
-  });
+  };
+
+  let proposal: { id: string } | undefined;
+  if (controlDb !== app.db) {
+    // A successful fresh check authorizes this request to finish its demo-only
+    // write. The transactions never span the control and demo databases.
+    await controlDb.transaction(verifyGrant);
+    [proposal] = await app.db.insert(mcpWriteProposals)
+      .values({ actorId, tripId, kind, payload, expiresAt })
+      .returning({ id: mcpWriteProposals.id });
+  } else {
+    [proposal] = await app.db.transaction(async (tx) => {
+      await verifyGrant(tx);
+      return tx.insert(mcpWriteProposals).values({ actorId, tripId, kind, payload, expiresAt }).returning({ id: mcpWriteProposals.id });
+    });
+  }
   if (!proposal) throw new McpToolError("PROPOSAL_FAILED", "Could not prepare this approval.");
   const origin = app.config.FRONTEND_URL.split(",")[0]?.trim() || "https://journiful.app";
   const url = new URL("/mcp/approval", origin);
@@ -113,6 +137,9 @@ export function registerProposalTools(registry: McpToolRegistry): void {
     const trip = await app.tripService.getTripById(tripId, userId);
     if (!trip) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
     const phones = recipients.phoneNumbers ?? [];
+    if (app.isReviewer && phones.length > 0) {
+      throw new McpToolError("REVIEWER_INVITES_REQUIRE_MUTUALS", "The reviewer account can invite selected synthetic mutuals only.");
+    }
     const eligibleMutuals = recipients.userIds?.length
       ? await app.mutualsService.getEligibleInvitees({ userId, tripId, userIds: recipients.userIds })
       : [];

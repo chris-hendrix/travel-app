@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { eq, inArray, sql } from "drizzle-orm";
 import type { AppDatabase } from "@/types/index.js";
 import {
@@ -33,11 +34,21 @@ export const REVIEWER_FIXTURE_IDS = {
   pinnedPlace: "00000000-0000-4000-8000-000000000701",
 } as const;
 
+export type ReviewerFixtureIds = Record<keyof typeof REVIEWER_FIXTURE_IDS, string>;
+
+/** Build isolated fixture identities for integration tests that share a DB. */
+export function createReviewerFixtureIds(): ReviewerFixtureIds {
+  return Object.fromEntries(
+    Object.keys(REVIEWER_FIXTURE_IDS).map((key) => [key, randomUUID()]),
+  ) as ReviewerFixtureIds;
+}
+
 export interface ReviewerDemoFixture {
   userId: string;
   tripId: string;
   mutualUserId: string;
   travelerIds: [string, string];
+  ids: ReviewerFixtureIds;
 }
 
 function dateOnly(daysFromToday: number): string {
@@ -59,6 +70,7 @@ function dateTime(daysFromToday: number, hour: number): string {
  */
 export async function seedReviewerDemoFixture(
   database: AppDatabase,
+  ids: ReviewerFixtureIds = REVIEWER_FIXTURE_IDS,
 ): Promise<ReviewerDemoFixture> {
   const [marker] = await database
     .select({ marker: mcpReviewerMetadata.marker })
@@ -69,7 +81,7 @@ export async function seedReviewerDemoFixture(
     throw new Error("Reviewer fixture refused an unmarked database.");
   }
 
-  const fixtureTripIds = [REVIEWER_FIXTURE_IDS.trip, REVIEWER_FIXTURE_IDS.connectionTrip];
+  const fixtureTripIds = [ids.trip, ids.connectionTrip];
   const startDate = dateOnly(90);
   const endDate = dateOnly(93);
 
@@ -80,22 +92,22 @@ export async function seedReviewerDemoFixture(
       .insert(users)
       .values([
         {
-          id: REVIEWER_FIXTURE_IDS.reviewer,
+          id: ids.reviewer,
           phoneNumber: "demo:reviewer-account",
           displayName: "Journiful Reviewer",
         },
         {
-          id: REVIEWER_FIXTURE_IDS.travelerOne,
+          id: ids.travelerOne,
           phoneNumber: "demo:traveler-one",
           displayName: "Morgan Reed",
         },
         {
-          id: REVIEWER_FIXTURE_IDS.travelerTwo,
+          id: ids.travelerTwo,
           phoneNumber: "demo:traveler-two",
           displayName: "Taylor Quinn",
         },
         {
-          id: REVIEWER_FIXTURE_IDS.mutual,
+          id: ids.mutual,
           phoneNumber: "demo:mutual",
           displayName: "Avery Shore",
         },
@@ -112,7 +124,7 @@ export async function seedReviewerDemoFixture(
 
     await tx.insert(trips).values([
       {
-        id: REVIEWER_FIXTURE_IDS.trip,
+        id: ids.trip,
         name: "Portside Weekend",
         destination: "Portland, Maine",
         destinationLat: 43.6591,
@@ -123,62 +135,62 @@ export async function seedReviewerDemoFixture(
         endDate,
         preferredTimezone: "America/New_York",
         description: "A long weekend by the harbor with time for good food and a boat tour.",
-        createdBy: REVIEWER_FIXTURE_IDS.reviewer,
+        createdBy: ids.reviewer,
         allowMembersToAddEvents: true,
         showAllMembers: true,
       },
       {
-        id: REVIEWER_FIXTURE_IDS.connectionTrip,
+        id: ids.connectionTrip,
         name: "Demo connection fixture",
         destination: "Boston, Massachusetts",
         preferredTimezone: "America/New_York",
         startDate: dateOnly(-30),
         endDate: dateOnly(-28),
-        createdBy: REVIEWER_FIXTURE_IDS.reviewer,
+        createdBy: ids.reviewer,
         cancelled: true,
       },
     ]);
 
     await tx.insert(members).values([
       {
-        id: REVIEWER_FIXTURE_IDS.reviewerMember,
-        tripId: REVIEWER_FIXTURE_IDS.trip,
-        userId: REVIEWER_FIXTURE_IDS.reviewer,
+        id: ids.reviewerMember,
+        tripId: ids.trip,
+        userId: ids.reviewer,
         status: "going",
         isOrganizer: true,
       },
       {
-        id: REVIEWER_FIXTURE_IDS.travelerOneMember,
-        tripId: REVIEWER_FIXTURE_IDS.trip,
-        userId: REVIEWER_FIXTURE_IDS.travelerOne,
+        id: ids.travelerOneMember,
+        tripId: ids.trip,
+        userId: ids.travelerOne,
         status: "going",
       },
       {
-        id: REVIEWER_FIXTURE_IDS.travelerTwoMember,
-        tripId: REVIEWER_FIXTURE_IDS.trip,
-        userId: REVIEWER_FIXTURE_IDS.travelerTwo,
+        id: ids.travelerTwoMember,
+        tripId: ids.trip,
+        userId: ids.travelerTwo,
         status: "maybe",
       },
       {
-        id: REVIEWER_FIXTURE_IDS.connectionReviewerMember,
-        tripId: REVIEWER_FIXTURE_IDS.connectionTrip,
-        userId: REVIEWER_FIXTURE_IDS.reviewer,
+        id: ids.connectionReviewerMember,
+        tripId: ids.connectionTrip,
+        userId: ids.reviewer,
         status: "going",
         isOrganizer: true,
       },
       {
-        id: REVIEWER_FIXTURE_IDS.mutualMember,
-        tripId: REVIEWER_FIXTURE_IDS.connectionTrip,
-        userId: REVIEWER_FIXTURE_IDS.mutual,
+        id: ids.mutualMember,
+        tripId: ids.connectionTrip,
+        userId: ids.mutual,
         status: "going",
       },
     ]);
 
     await tx.insert(events).values([
       {
-        id: REVIEWER_FIXTURE_IDS.eventOne,
-        tripId: REVIEWER_FIXTURE_IDS.trip,
-        createdBy: REVIEWER_FIXTURE_IDS.reviewer,
+        id: ids.eventOne,
+        tripId: ids.trip,
+        createdBy: ids.reviewer,
         name: "Harbor walk and coffee",
         description: "Start the weekend along the working waterfront.",
         eventType: "outdoors",
@@ -190,9 +202,9 @@ export async function seedReviewerDemoFixture(
         allDay: false,
       },
       {
-        id: REVIEWER_FIXTURE_IDS.eventTwo,
-        tripId: REVIEWER_FIXTURE_IDS.trip,
-        createdBy: REVIEWER_FIXTURE_IDS.travelerOne,
+        id: ids.eventTwo,
+        tripId: ids.trip,
+        createdBy: ids.travelerOne,
         name: "Casco Bay boat tour",
         description: "A fictional, preplanned harbor cruise.",
         eventType: "arts_and_entertainment",
@@ -206,9 +218,9 @@ export async function seedReviewerDemoFixture(
     ]);
 
     await tx.insert(accommodations).values({
-      id: REVIEWER_FIXTURE_IDS.stay,
-      tripId: REVIEWER_FIXTURE_IDS.trip,
-      createdBy: REVIEWER_FIXTURE_IDS.reviewer,
+      id: ids.stay,
+      tripId: ids.trip,
+      createdBy: ids.reviewer,
       name: "Harbor House Inn",
       address: "12 Wharf Street, Portland, ME",
       description: "Fictional demo lodging near the Old Port.",
@@ -218,9 +230,9 @@ export async function seedReviewerDemoFixture(
 
     await tx.insert(memberTravel).values([
       {
-        id: REVIEWER_FIXTURE_IDS.arrival,
-        tripId: REVIEWER_FIXTURE_IDS.trip,
-        memberId: REVIEWER_FIXTURE_IDS.reviewerMember,
+        id: ids.arrival,
+        tripId: ids.trip,
+        memberId: ids.reviewerMember,
         travelType: "arrival",
         transportMode: "train",
         departureLocation: "Boston, MA",
@@ -230,9 +242,9 @@ export async function seedReviewerDemoFixture(
         details: "Demo arrival plan.",
       },
       {
-        id: REVIEWER_FIXTURE_IDS.departure,
-        tripId: REVIEWER_FIXTURE_IDS.trip,
-        memberId: REVIEWER_FIXTURE_IDS.reviewerMember,
+        id: ids.departure,
+        tripId: ids.trip,
+        memberId: ids.reviewerMember,
         travelType: "departure",
         transportMode: "train",
         departureLocation: "Portland, ME",
@@ -244,22 +256,23 @@ export async function seedReviewerDemoFixture(
     ]);
 
     await tx.insert(savedPlaces).values({
-      id: REVIEWER_FIXTURE_IDS.pinnedPlace,
-      tripId: REVIEWER_FIXTURE_IDS.trip,
-      createdBy: REVIEWER_FIXTURE_IDS.reviewer,
+      id: ids.pinnedPlace,
+      tripId: ids.trip,
+      createdBy: ids.reviewer,
       name: "Portside Coffee Roasters",
       address: "48 Commercial Street, Portland, ME",
       placeType: "food_and_drink",
       notes: "Fictional pinned place for the demo.",
       pinnedAt: new Date(),
-      pinnedBy: REVIEWER_FIXTURE_IDS.reviewer,
+      pinnedBy: ids.reviewer,
     });
   });
 
   return {
-    userId: REVIEWER_FIXTURE_IDS.reviewer,
-    tripId: REVIEWER_FIXTURE_IDS.trip,
-    mutualUserId: REVIEWER_FIXTURE_IDS.mutual,
-    travelerIds: [REVIEWER_FIXTURE_IDS.travelerOne, REVIEWER_FIXTURE_IDS.travelerTwo],
+    userId: ids.reviewer,
+    tripId: ids.trip,
+    mutualUserId: ids.mutual,
+    travelerIds: [ids.travelerOne, ids.travelerTwo],
+    ids,
   };
 }

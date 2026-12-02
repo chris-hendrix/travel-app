@@ -9,6 +9,8 @@ import { registerItineraryTools } from "./itinerary-tools.js";
 import { registerPlaceTools } from "./place-tools.js";
 import { registerTravelTools } from "./travel-tools.js";
 import { registerProposalTools } from "./proposal-tools.js";
+import { REVIEWER_FIXTURE_IDS } from "./reviewer-fixtures.js";
+import type { McpToolApp } from "./tool-registry.js";
 
 interface McpOAuthVerifier {
   resource: string | URL;
@@ -101,15 +103,53 @@ export async function registerMcpServer(
           return reply.code(400).send(jsonRpcError(-32600, "Send one MCP message per request."));
         }
 
+        const accountType = principal.userId === REVIEWER_FIXTURE_IDS.reviewer
+          ? "reviewer"
+          : "user";
+        const reviewerRuntime = accountType === "reviewer"
+          ? app.mcpReviewerRuntime
+          : undefined;
+        if (accountType === "reviewer" &&
+          (!reviewerRuntime?.available || !reviewerRuntime.db || !reviewerRuntime.services)) {
+          return reply.code(503).send(jsonRpcError(-32603, "The reviewer account is temporarily unavailable."));
+        }
+
+        // Tool dependencies are selected only from the verified OAuth account.
+        // A reviewer principal with an unavailable isolated database fails
+        // closed and never falls back to the live application database.
+        const reviewerServices = accountType === "reviewer" ? reviewerRuntime!.services! : undefined;
+        const toolApp: McpToolApp = {
+          db: reviewerRuntime?.db ?? app.db,
+          controlDb: app.db,
+          log: app.log,
+          config: {
+            FRONTEND_URL: app.config.FRONTEND_URL,
+            GOOGLE_MAPS_API_KEY: accountType === "reviewer" ? "" : app.config.GOOGLE_MAPS_API_KEY,
+          },
+          tripService: reviewerServices?.tripService ?? app.tripService,
+          eventService: reviewerServices?.eventService ?? app.eventService,
+          accommodationService: reviewerServices?.accommodationService ?? app.accommodationService,
+          memberTravelService: reviewerServices?.memberTravelService ?? app.memberTravelService,
+          savedPlaceService: reviewerServices?.savedPlaceService ?? app.savedPlaceService,
+          permissionsService: reviewerServices?.permissionsService ?? app.permissionsService,
+          mutualsService: reviewerServices?.mutualsService ?? app.mutualsService,
+          placeCache: reviewerServices?.placeCache ?? app.placeCache,
+          invitationService: reviewerServices?.invitationService ?? app.invitationService,
+          flightService: reviewerServices?.flightService ?? app.flightService,
+          ...(app.mcpOAuth ? { mcpOAuth: app.mcpOAuth } : {}),
+          isReviewer: accountType === "reviewer",
+        };
+
         const server = new McpServer({ name: "Journiful", version: "1.0.0" }, {
           instructions: "Use Journiful to view and manage your trips. Supply individual reservation details or selected phone numbers only. Keep email messages, attachments, and address books in their source connector. Follow a Journiful approval link when a tool requires browser review.",
           maxToolInputElements: 512,
         });
         const registry = new McpToolRegistry(server, request, {
-          app,
+          app: toolApp,
           userId: principal.userId,
           clientId: principal.clientId,
           grantId: principal.grantId,
+          accountType,
         }, principal.scopes);
 
         registry.register("get_journiful_account", {

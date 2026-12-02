@@ -14,6 +14,12 @@ import { SavedPlaceService } from "@/services/saved-place.service.js";
 import { PermissionsService } from "@/services/permissions.service.js";
 import { MutualsService } from "@/services/mutuals.service.js";
 import { PlaceCacheService } from "@/services/place-cache.service.js";
+import { InvitationService } from "@/services/invitation.service.js";
+import { NotificationService } from "@/services/notification.service.js";
+import { FlightService } from "@/services/flight.service.js";
+import type { ISMSService } from "@/services/sms.service.js";
+import type { PgBoss } from "pg-boss";
+import { primaryOrigin } from "@/config/env.js";
 import type { IGeocodingService } from "@/services/geocoding.service.js";
 import type { INotificationService } from "@/services/notification.service.js";
 import type { IUploadService } from "@/services/upload.service.js";
@@ -25,6 +31,8 @@ export interface ReviewerExternalEffects {
   notificationAttempts: number;
   storageAttempts: number;
   placeProviderCalls: number;
+  smsAttempts: number;
+  localQueueStubCalls: number;
 }
 
 export interface ReviewerServices {
@@ -36,6 +44,8 @@ export interface ReviewerServices {
   savedPlaceService: SavedPlaceService;
   mutualsService: MutualsService;
   placeCache: PlaceCacheService;
+  invitationService: InvitationService;
+  flightService: FlightService;
   externalEffects: ReviewerExternalEffects;
 }
 
@@ -49,6 +59,8 @@ export function createReviewerServices(database: AppDatabase): ReviewerServices 
     notificationAttempts: 0,
     storageAttempts: 0,
     placeProviderCalls: 0,
+    smsAttempts: 0,
+    localQueueStubCalls: 0,
   };
   const permissionsService = new PermissionsService(database);
   const geocodingService: IGeocodingService = {
@@ -87,6 +99,19 @@ export function createReviewerServices(database: AppDatabase): ReviewerServices 
       throw new Error("Reviewer demo storage cannot upload files.");
     },
   } as unknown as IUploadService;
+  const invitationNotifications = new NotificationService(database);
+  const noSms: ISMSService = {
+    async sendMessage() {
+      externalEffects.smsAttempts += 1;
+      throw new Error("Reviewer demo cannot send SMS.");
+    },
+  };
+  const offlineQueue = {
+    async insert() {
+      externalEffects.localQueueStubCalls += 1;
+      return [];
+    },
+  } as unknown as PgBoss;
 
   return {
     permissionsService,
@@ -106,6 +131,16 @@ export function createReviewerServices(database: AppDatabase): ReviewerServices 
       externalEffects.placeProviderCalls += 1;
       return null;
     }),
+    invitationService: new InvitationService(
+      database,
+      permissionsService,
+      noSms,
+      invitationNotifications,
+      undefined,
+      offlineQueue,
+      primaryOrigin(env.FRONTEND_URL),
+    ),
+    flightService: new FlightService(database, null),
     externalEffects,
   };
 }
@@ -152,6 +187,12 @@ export interface ReviewerDatabaseRuntime {
   db?: AppDatabase;
   services?: ReviewerServices;
   close(): Promise<void>;
+}
+
+declare module "fastify" {
+  interface FastifyInstance {
+    mcpReviewerRuntime?: ReviewerDatabaseRuntime;
+  }
 }
 
 /** Normalize a Postgres URL to the server and database it identifies. */
