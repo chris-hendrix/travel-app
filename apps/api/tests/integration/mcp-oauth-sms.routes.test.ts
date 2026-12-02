@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt, scryptSync } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,16 +13,31 @@ import {
   users,
 } from "@/db/schema/index.js";
 import { registerMcpOAuth } from "@/mcp/oauth.js";
+import { REVIEWER_FIXTURE_IDS } from "@/mcp/reviewer-fixtures.js";
+import {
+  createReviewerSession,
+  reviewerSessionCookie,
+  verifyReviewerSession,
+} from "@/mcp/reviewer-auth.js";
 import { UserService } from "@/services/user.service.js";
 import {
   consumeMcpSmsBudget,
   registerMcpOAuthInteraction,
 } from "@/mcp/oauth-interaction.js";
+import { consumeMcpReviewerAuthBudget } from "@/mcp/reviewer-auth.js";
 import { generateUniquePhone } from "../test-utils.js";
 
 const issuer = "https://api.mcp.test";
 const redirectUri = "http://127.0.0.1:41234/callback";
 const smsCode = "246810";
+const reviewerPassword = "Reviewer-demo-password-please-paste-2026!";
+const reviewerSalt = randomBytes(16);
+const reviewerPasswordHash = `scrypt$32768$8$3$${reviewerSalt.toString("hex")}$${scryptSync(
+  reviewerPassword,
+  reviewerSalt,
+  32,
+  { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 },
+).toString("hex")}`;
 
 describe("Journiful MCP SMS account linking", () => {
   let app: FastifyInstance;
@@ -164,6 +179,7 @@ describe("Journiful MCP SMS account linking", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    await app.db.delete(users).where(eq(users.id, REVIEWER_FIXTURE_IDS.reviewer));
     await app.close();
   });
 
@@ -419,6 +435,199 @@ describe("Journiful MCP SMS account linking", () => {
     } finally {
       app.config.REVIEW_PHONES = reviewPhones;
     }
+  });
+
+  it("still requires explicit SMS consent for ordinary MCP sign-in", async () => {
+    const { interaction, csrf } = await start();
+    const response = await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber,
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.body).toContain("select SMS consent");
+    expect(app.verificationService.sendCode).not.toHaveBeenCalled();
+  });
+
+  it("uses the password field for the registered reviewer alias without SMS or an app JWT", async () => {
+    app.mcpReviewerConfig = {
+      enabled: true,
+      disabledReason: null,
+      passwordHash: reviewerPasswordHash,
+      databaseUrl: "postgresql://reviewer:secret@localhost/reviewer",
+      migrationUrl: null,
+      oauthClientId: clientId,
+      oauthRedirectUri: redirectUri,
+      revision: createHash("sha256").update(reviewerPasswordHash).digest("hex"),
+    };
+    await app.db.insert(users).values({
+      id: REVIEWER_FIXTURE_IDS.reviewer,
+      phoneNumber: "demo:reviewer-account",
+      displayName: "Journiful Reviewer",
+    }).onConflictDoNothing();
+    const { interaction, csrf } = await start();
+    expect(
+      (await request("POST", `${interaction}/sms`, {
+        csrf,
+        phoneNumber: "+1 (202) 555-0147",
+      })).statusCode,
+    ).toBe(303);
+    const passwordPage = await request("GET", interaction);
+    expect(passwordPage.body).toContain("Demo password");
+    expect(passwordPage.body).toContain('type="password"');
+    expect(passwordPage.body).toContain('maxlength="256"');
+    expect(passwordPage.body).not.toContain('pattern="[0-9]{6}"');
+    expect(app.verificationService.sendCode).not.toHaveBeenCalled();
+    const forged = await request("POST", `${interaction}/verify`, {
+      code: reviewerPassword,
+    });
+    expect(forged.statusCode).toBe(403);
+    expect(cookies.has("mcp_reviewer_session")).toBe(false);
+    expect(
+      (await request("POST", `${interaction}/verify`, { csrf, code: "123456" })).statusCode,
+    ).toBe(400);
+    expect(
+      (await request("POST", `${interaction}/verify`, {
+        csrf,
+        code: "wrong-reviewer-password-that-is-long-enough",
+      })).statusCode,
+    ).toBe(400);
+
+    const verified = await request("POST", `${interaction}/verify`, {
+      csrf,
+      code: reviewerPassword,
+    });
+    expect(verified.statusCode).toBe(303);
+    expect(cookies.has("auth_token")).toBe(false);
+    const reviewerCookie = verified.cookies.find(
+      (cookie) => cookie.name === "mcp_reviewer_session",
+    );
+    expect(reviewerCookie).toMatchObject({
+      path: "/api/mcp/reviewer",
+      httpOnly: true,
+      sameSite: "Lax",
+      secure: true,
+    });
+    expect(
+      verifyReviewerSession(
+        reviewerCookie?.value,
+        REVIEWER_FIXTURE_IDS.reviewer,
+        app.mcpReviewerConfig.revision!,
+        app.config.JWT_SECRET,
+      ),
+    ).toBe(true);
+    expect(
+      verifyReviewerSession(
+        reviewerCookie?.value,
+        REVIEWER_FIXTURE_IDS.reviewer,
+        "rotated-verifier-revision",
+        app.config.JWT_SECRET,
+      ),
+    ).toBe(false);
+    const now = Date.now();
+    expect(
+      verifyReviewerSession(
+        createReviewerSession(
+          REVIEWER_FIXTURE_IDS.reviewer,
+          app.mcpReviewerConfig.revision!,
+          app.config.JWT_SECRET,
+          now,
+        ),
+        REVIEWER_FIXTURE_IDS.reviewer,
+        app.mcpReviewerConfig.revision!,
+        app.config.JWT_SECRET,
+        now + (reviewerSessionCookie.maxAge + 1) * 1000,
+      ),
+    ).toBe(false);
+    const consent = await request("GET", interaction);
+    expect(consent.body).toContain("Allow Journiful access?");
+    expect(consent.body).toContain("Journiful Reviewer");
+    expect(app.verificationService.sendCode).not.toHaveBeenCalled();
+  });
+
+  it("shares a source-network attempt budget across reviewer sign-in entry points", async () => {
+    app.mcpReviewerConfig = {
+      enabled: true,
+      disabledReason: null,
+      passwordHash: reviewerPasswordHash,
+      databaseUrl: "postgresql://reviewer:secret@localhost/reviewer",
+      migrationUrl: null,
+      oauthClientId: clientId,
+      oauthRedirectUri: redirectUri,
+      revision: createHash("sha256").update(reviewerPasswordHash).digest("hex"),
+    };
+    const { interaction, csrf } = await start();
+    expect((await request("POST", `${interaction}/sms`, { csrf, phoneNumber: "+12025550147" })).statusCode).toBe(303);
+    for (let index = 0; index < 20; index++) {
+      expect(await consumeMcpReviewerAuthBudget(app.db, headers["x-forwarded-for"])).toMatchObject({ allowed: true });
+    }
+    const blocked = await request("POST", `${interaction}/verify`, {
+      csrf,
+      code: reviewerPassword,
+    });
+    expect(blocked.statusCode).toBe(429);
+    expect(Number(blocked.headers["retry-after"])).toBeGreaterThan(0);
+    expect(cookies.has("mcp_reviewer_session")).toBe(false);
+  });
+
+  it("clears the reviewer alias and revision when the user resets sign-in", async () => {
+    app.mcpReviewerConfig = {
+      enabled: true,
+      disabledReason: null,
+      passwordHash: reviewerPasswordHash,
+      databaseUrl: "postgresql://reviewer:secret@localhost/reviewer",
+      migrationUrl: null,
+      oauthClientId: clientId,
+      oauthRedirectUri: redirectUri,
+      revision: createHash("sha256").update(reviewerPasswordHash).digest("hex"),
+    };
+    const { interaction, csrf } = await start();
+    expect((await request("POST", `${interaction}/sms`, { csrf, phoneNumber: "+12025550147" })).statusCode).toBe(303);
+    expect((await request("GET", interaction)).body).toContain("Demo password");
+    expect((await request("POST", `${interaction}/reset`, { csrf })).statusCode).toBe(303);
+    const restarted = await request("GET", interaction);
+    expect(restarted.body).toContain("Phone number");
+    expect(restarted.body).not.toContain("Demo password");
+  });
+
+  it("does not accept the reviewer alias from an unregistered OAuth client", async () => {
+    const { interaction, csrf } = await start();
+    app.mcpReviewerConfig = {
+      enabled: true,
+      disabledReason: null,
+      passwordHash: reviewerPasswordHash,
+      databaseUrl: "postgresql://reviewer:secret@localhost/reviewer",
+      migrationUrl: null,
+      oauthClientId: "different-registered-client",
+      oauthRedirectUri: redirectUri,
+      revision: createHash("sha256").update(reviewerPasswordHash).digest("hex"),
+    };
+    const denied = await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber: "+12025550147",
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(app.verificationService.sendCode).not.toHaveBeenCalled();
+    expect(denied.body).toContain("can&#39;t connect right now");
+  });
+
+  it("does not accept the reviewer alias when the registered client callback differs", async () => {
+    app.mcpReviewerConfig = {
+      enabled: true,
+      disabledReason: null,
+      passwordHash: reviewerPasswordHash,
+      databaseUrl: "postgresql://reviewer:secret@localhost/reviewer",
+      migrationUrl: null,
+      oauthClientId: clientId,
+      oauthRedirectUri: "http://127.0.0.1:41235/callback",
+      revision: createHash("sha256").update(reviewerPasswordHash).digest("hex"),
+    };
+    const { interaction, csrf } = await start();
+    const denied = await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber: "+12025550147",
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(app.verificationService.sendCode).not.toHaveBeenCalled();
   });
 
   it("shares the REST SMS budget for the normalized phone", async () => {

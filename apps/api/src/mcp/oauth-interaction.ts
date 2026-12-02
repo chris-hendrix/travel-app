@@ -30,6 +30,14 @@ import { validatePhoneNumber } from "@/utils/phone.js";
 import type { AppDatabase } from "@/types/index.js";
 import { withoutQueryParameters } from "@/plugins/query-logger.js";
 import { lockPhoneAccount } from "@/db/phone-account-lock.js";
+import { REVIEWER_FIXTURE_IDS } from "@/mcp/reviewer-fixtures.js";
+import {
+  consumeMcpReviewerAuthBudget,
+  createReviewerSession,
+  reviewerSessionCookie,
+  verifyReviewerPassword,
+} from "@/mcp/reviewer-auth.js";
+import { MCP_REVIEWER_PHONE, normalizeReviewerAliasPhone } from "@/utils/phone.js";
 
 const MCP_SMS_WINDOW_MS = 60 * 60 * 1000;
 const MCP_SMS_SOURCE_MAX = 20;
@@ -303,8 +311,25 @@ export async function registerMcpOAuthInteraction(
     async function getActiveUser(state: BrowserState) {
       if (!state.userId) return null;
       const user = await app.authService.getUserById(state.userId);
+      if (state.userId === REVIEWER_FIXTURE_IDS.reviewer) {
+        return app.mcpReviewerConfig.enabled &&
+          state.reviewerRevision === app.mcpReviewerConfig.revision &&
+          availableUser(user)
+          ? user
+          : null;
+      }
+      if (state.reviewerRevision) return null;
       if (!availableUser(user) || isReviewPhone(user.phoneNumber)) return null;
       return user;
+    }
+
+    function isTrustedReviewerInteraction(interaction: OAuthInteraction) {
+      const config = app.mcpReviewerConfig;
+      return (
+        config.enabled &&
+        interaction.params.client_id === config.oauthClientId &&
+        interaction.params.redirect_uri === config.oauthRedirectUri
+      );
     }
 
     async function view(
@@ -332,7 +357,7 @@ export async function registerMcpOAuthInteraction(
           reply,
           "Connect Journiful",
           `
-          <p>Sign in or create an account to connect to ${clientName}. We’ll text you a one-time code.</p>${alert}
+          <p>Sign in or create an account to connect to ${clientName}. Use your phone number for a one-time text code, or the private demo number for reviewer access.</p>${alert}
           <form method="post" action="${action}/sms">
             ${csrf}
             <label for="phoneNumber">Phone number</label>
@@ -354,6 +379,35 @@ export async function registerMcpOAuthInteraction(
       }
 
       if (!state.userId) {
+        const reviewerMode = state.phoneNumber === MCP_REVIEWER_PHONE;
+        if (reviewerMode && !isTrustedReviewerInteraction(interaction)) {
+          return page(reply, "Connection unavailable", `<p>${accountUnavailable}</p>`, 403);
+        }
+        if (reviewerMode && state.reviewerRevision !== app.mcpReviewerConfig.revision) {
+          return page(reply, "Demo sign-in unavailable", `<p>${accountUnavailable}</p>`, 403);
+        }
+        if (reviewerMode) {
+          return page(
+            reply,
+            "Enter demo password",
+            `
+            <p>Enter the private reviewer password for this Journiful demo.</p>${alert}
+            <form method="post" action="${action}/verify">
+              ${csrf}
+              <label for="verificationCode">Demo password
+                <input name="code" autocomplete="current-password" type="password"
+                  id="verificationCode" required minlength="24" maxlength="256" autofocus>
+              </label>
+              <p class="hint">Paste the password provided for this review. No text message will be sent.</p>
+              <button>Continue</button>
+            </form>
+            <form method="post" action="${action}/reset">
+              ${csrf}
+              <button class="secondary">Use a different number</button>
+            </form>`,
+            status,
+          );
+        }
         return page(
           reply,
           "Check your texts",
@@ -507,12 +561,32 @@ export async function registerMcpOAuthInteraction(
       withoutSqlParameters(async (request, reply) => {
         const { interaction, state } = postContexts.get(request)!;
         if (state.userId) return restartMessage(reply);
+        const reviewerAlias = normalizeReviewerAliasPhone(
+          request.body.phoneNumber?.trim() ?? "",
+        );
+        if (reviewerAlias === MCP_REVIEWER_PHONE) {
+          if (!isTrustedReviewerInteraction(interaction) || !app.mcpReviewerConfig.enabled) {
+            return view(reply, interaction, state, {
+              message: accountUnavailable,
+              status: 403,
+            });
+          }
+          const [updated] = await app.db
+            .update(mcpOAuthBrowserStates)
+            .set({
+              phoneNumber: MCP_REVIEWER_PHONE,
+              reviewerRevision: app.mcpReviewerConfig.revision,
+            })
+            .where(and(stateMatches(state), isNull(mcpOAuthBrowserStates.userId)))
+            .returning({ uid: mcpOAuthBrowserStates.uid });
+          if (!updated) return restartMessage(reply);
+          return interactionRedirect(reply, interaction.uid);
+        }
         const parsed = requestCodeSchema.safeParse({
           phoneNumber: request.body.phoneNumber?.trim() ?? "",
           smsConsent: !!state.phoneNumber || request.body.smsConsent === "on",
         });
-        const phone =
-          parsed.success && validatePhoneNumber(parsed.data.phoneNumber).e164;
+        const phone = parsed.success && validatePhoneNumber(parsed.data.phoneNumber).e164;
         if (!phone) {
           return view(reply, interaction, state, {
             message: "Enter a valid phone number and select SMS consent.",
@@ -544,7 +618,7 @@ export async function registerMcpOAuthInteraction(
         }
         await app.db
           .update(mcpOAuthBrowserStates)
-          .set({ phoneNumber: phone })
+          .set({ phoneNumber: phone, reviewerRevision: null })
           .where(
             and(stateMatches(state), isNull(mcpOAuthBrowserStates.userId)),
           );
@@ -566,6 +640,79 @@ export async function registerMcpOAuthInteraction(
       },
       withoutSqlParameters(async (request, reply) => {
         const { interaction, state } = postContexts.get(request)!;
+        if (state.phoneNumber === MCP_REVIEWER_PHONE) {
+          if (
+            state.userId ||
+            !app.mcpReviewerConfig.enabled ||
+            state.reviewerRevision !== app.mcpReviewerConfig.revision ||
+            !isTrustedReviewerInteraction(interaction)
+          ) {
+            return view(reply, interaction, state, {
+              message: accountUnavailable,
+              status: 403,
+            });
+          }
+          const budget = await consumeMcpReviewerAuthBudget(app.db, request.ip);
+          if (!budget.allowed) {
+            reply.header("Retry-After", String(budget.retryAfter));
+            return view(reply, interaction, state, {
+              message: "Too many demo password attempts. Try again later.",
+              status: 429,
+            });
+          }
+          const passwordCheck = await verifyReviewerPassword(
+            request.body.code ?? "",
+            app.mcpReviewerConfig.passwordHash!,
+          );
+          if (passwordCheck === "busy") {
+            return view(reply, interaction, state, {
+              message: "Demo sign-in is busy. Try again in a moment.",
+              status: 503,
+            });
+          }
+          if (passwordCheck !== "valid") {
+            return view(reply, interaction, state, {
+              message: "The demo password is incorrect.",
+              status: 400,
+            });
+          }
+          const user = await app.authService.getUserById(REVIEWER_FIXTURE_IDS.reviewer);
+          if (!availableUser(user) || user.phoneNumber !== "demo:reviewer-account") {
+            return view(reply, interaction, state, {
+              message: accountUnavailable,
+              status: 403,
+            });
+          }
+          const revision = app.mcpReviewerConfig.revision!;
+          const [updated] = await app.db
+            .update(mcpOAuthBrowserStates)
+            .set({ userId: user.id })
+            .where(
+              and(
+                stateMatches(state),
+                isNull(mcpOAuthBrowserStates.userId),
+                eq(mcpOAuthBrowserStates.phoneNumber, MCP_REVIEWER_PHONE),
+                eq(mcpOAuthBrowserStates.reviewerRevision, revision),
+              ),
+            )
+            .returning({ uid: mcpOAuthBrowserStates.uid });
+          if (!updated) return restartMessage(reply);
+          reply.setCookie(
+            reviewerSessionCookie.name,
+            createReviewerSession(user.id, revision, app.config.JWT_SECRET),
+            {
+              path: reviewerSessionCookie.path,
+              httpOnly: true,
+              secure: oauth.production,
+              sameSite: reviewerSessionCookie.sameSite,
+              maxAge: reviewerSessionCookie.maxAge,
+            },
+          );
+          auditLog(request, "mcp.oauth.reviewer_password_verified", {
+            metadata: { userId: user.id },
+          });
+          return interactionRedirect(reply, interaction.uid);
+        }
         const parsed = verifyCodeSchema.safeParse({
           phoneNumber: state.phoneNumber,
           code: request.body.code,
@@ -640,7 +787,7 @@ export async function registerMcpOAuthInteraction(
         if (state.userId) return restartMessage(reply);
         await app.db
           .update(mcpOAuthBrowserStates)
-          .set({ phoneNumber: null })
+          .set({ phoneNumber: null, reviewerRevision: null })
           .where(
             and(stateMatches(state), isNull(mcpOAuthBrowserStates.userId)),
           );
@@ -723,7 +870,11 @@ export async function registerMcpOAuthInteraction(
             request.raw,
             reply.raw,
             {
-              login: { accountId: user.id, amr: ["sms"], remember: false },
+              login: {
+                accountId: user.id,
+                amr: [state.reviewerRevision ? "demo_password" : "sms"],
+                remember: false,
+              },
               consent: { grantId },
             },
           );
