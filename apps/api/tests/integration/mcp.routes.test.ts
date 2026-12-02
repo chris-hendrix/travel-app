@@ -100,6 +100,25 @@ describe("/mcp", () => {
     );
   });
 
+  it("keeps regular MCP and SMS routes available with invalid optional reviewer settings", async () => {
+    env.MCP_REVIEWER_PASSWORD_HASH = "invalid";
+    env.MCP_REVIEWER_DATABASE_URL = "not a database url";
+    env.MCP_REVIEWER_MIGRATION_URL = "also invalid";
+    env.MCP_REVIEWER_OAUTH_CLIENT_ID = "";
+    env.MCP_REVIEWER_OAUTH_REDIRECT_URI = "not a callback";
+    app = await buildTestApp();
+
+    expect(app.mcpReviewerConfig.enabled).toBe(false);
+    expect((await mcpRequest(app, "initialize")).statusCode).toBe(401);
+    const sms = await app.inject({
+      method: "POST",
+      url: "/api/auth/request-code",
+      payload: { phoneNumber: "+15551234567", smsConsent: true },
+    });
+    expect(sms.statusCode).toBe(200);
+    expect(sms.json()).toMatchObject({ success: true });
+  });
+
   it("returns the signed-in profile without exposing the SMS phone", async () => {
     app = await buildTestApp();
     const { token, user } = await createMcpTestAccount(app);

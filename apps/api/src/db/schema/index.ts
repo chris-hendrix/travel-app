@@ -78,6 +78,7 @@ export const mcpOAuthRecords = pgTable(
     userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    reviewerRevision: varchar("reviewer_revision", { length: 64 }),
   },
   (table) => [
     primaryKey({ columns: [table.issuer, table.model, table.key] }),
@@ -111,6 +112,7 @@ export const mcpOAuthBrowserStates = pgTable(
     phoneNumber: varchar("phone_number", { length: 20 }),
     userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    reviewerRevision: varchar("reviewer_revision", { length: 64 }),
   },
   (table) => [
     index("mcp_oauth_browser_states_expires_at_idx").on(table.expiresAt),

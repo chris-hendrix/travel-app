@@ -54,6 +54,11 @@ const envSchema = z.object({
   // Used only by the explicit reviewer migration command, never by API
   // requests. This should be a provisioning role, not the reviewer runtime.
   MCP_REVIEWER_MIGRATION_URL: z.string().default(""),
+  // Reviewer sign-in is optional. Keep these as raw strings so malformed
+  // reviewer-only settings disable that feature without preventing startup.
+  MCP_REVIEWER_PASSWORD_HASH: z.string().default(""),
+  MCP_REVIEWER_OAUTH_CLIENT_ID: z.string().default(""),
+  MCP_REVIEWER_OAUTH_REDIRECT_URI: z.string().default(""),
 
   // Authentication
   JWT_SECRET: z

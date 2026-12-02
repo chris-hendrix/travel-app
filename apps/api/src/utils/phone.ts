@@ -6,6 +6,15 @@ import {
 } from "libphonenumber-js";
 import { env, normaliseReviewPhone } from "@/config/env.js";
 
+/** Fictional NANP number reserved for the MCP app-review demo identity. */
+export const MCP_REVIEWER_PHONE = "+12025550147";
+
+/** Normalize common phone formatting for an exact comparison with the alias. */
+export function normalizeReviewerAliasPhone(phone: string): string | null {
+  const compact = phone.replace(/[\s().-]/g, "");
+  return /^\+[1-9]\d{7,14}$/.test(compact) ? compact : null;
+}
+
 /**
  * Validates a phone number and returns it in E.164 format
  * @param phone The phone number to validate
@@ -25,6 +34,11 @@ export function validatePhoneNumber(phone: string): {
   error?: string;
 } {
   try {
+    // This identity must never enter the ordinary phone/SMS flow, even when
+    // fixed verification codes or the App Review allowlist are enabled.
+    if (normalizeReviewerAliasPhone(phone) === MCP_REVIEWER_PHONE) {
+      return { isValid: false, error: "Invalid phone number format" };
+    }
     // The App Review allowlist is part of this decision, not a second gate
     // behind it. Nothing else stands between a request-code body and the
     // verification service, and the numbers App Review signs in with are

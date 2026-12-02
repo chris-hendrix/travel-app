@@ -87,6 +87,7 @@ import { mcpOAuthOptions, registerMcpOAuth } from "./mcp/oauth.js";
 import { registerMcpOAuthInteraction } from "./mcp/oauth-interaction.js";
 import { registerMcpServer } from "./mcp/server.js";
 import { registerMcpApprovalRoutes } from "./mcp/approvals.js";
+import { parseReviewerConfig } from "./mcp/reviewer-config.js";
 
 // Import types to ensure module augmentations are loaded
 import "./types/index.js";
@@ -130,6 +131,19 @@ export async function buildApp(
 
   // Register config plugin (must be first - other plugins depend on it)
   await app.register(configPlugin);
+  // Reviewer settings are deliberately parsed as an optional feature config.
+  // Invalid reviewer-only values disable that account without affecting the
+  // application database, ordinary auth/SMS, or the general MCP endpoint.
+  app.decorate("mcpReviewerConfig", parseReviewerConfig({
+    passwordHash: app.config.MCP_REVIEWER_PASSWORD_HASH,
+    databaseUrl: app.config.MCP_REVIEWER_DATABASE_URL,
+    migrationUrl: app.config.MCP_REVIEWER_MIGRATION_URL,
+    liveDatabaseUrl: app.config.DATABASE_URL,
+    oauthClientId: app.config.MCP_REVIEWER_OAUTH_CLIENT_ID,
+    oauthRedirectUri: app.config.MCP_REVIEWER_OAUTH_REDIRECT_URI,
+    reviewPhones: app.config.REVIEW_PHONES,
+    nodeEnv: app.config.NODE_ENV,
+  }));
 
   // Register database plugin
   await app.register(databasePlugin);

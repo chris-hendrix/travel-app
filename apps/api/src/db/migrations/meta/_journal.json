@@ -470,6 +470,13 @@
       "when": 1796167893672,
       "tag": "0066_polite_wolf_cub",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796170360628,
+      "tag": "0067_opposite_calypso",
+      "breakpoints": true
     }
   ]
 }
