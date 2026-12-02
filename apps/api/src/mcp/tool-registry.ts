@@ -25,6 +25,9 @@ export interface McpToolApp {
   invitationService: FastifyInstance["invitationService"];
   flightService: FastifyInstance["flightService"];
   isReviewer: boolean;
+  /** Current reviewer credential binding; set only by the authenticated server runtime. */
+  reviewerRevision?: string | null;
+  reviewerClientId?: string | null;
   mcpOAuth?: Pick<NonNullable<FastifyInstance["mcpOAuth"]>, "issuer">;
 }
 

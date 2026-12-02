@@ -138,6 +138,8 @@ export async function registerMcpServer(
           flightService: reviewerServices?.flightService ?? app.flightService,
           ...(app.mcpOAuth ? { mcpOAuth: app.mcpOAuth } : {}),
           isReviewer: accountType === "reviewer",
+          reviewerRevision: accountType === "reviewer" ? app.mcpReviewerConfig.revision : null,
+          reviewerClientId: accountType === "reviewer" ? app.mcpReviewerConfig.oauthClientId : null,
         };
 
         const server = new McpServer({ name: "Journiful", version: "1.0.0" }, {

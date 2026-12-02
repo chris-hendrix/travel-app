@@ -87,6 +87,8 @@ import { mcpOAuthOptions, registerMcpOAuth } from "./mcp/oauth.js";
 import { registerMcpOAuthInteraction } from "./mcp/oauth-interaction.js";
 import { registerMcpServer } from "./mcp/server.js";
 import { registerMcpApprovalRoutes } from "./mcp/approvals.js";
+import { registerMcpReviewerRoutes } from "./mcp/reviewer-routes.js";
+import { createReviewerDatabaseRuntime } from "./mcp/reviewer-runtime.js";
 import { parseReviewerConfig } from "./mcp/reviewer-config.js";
 
 // Import types to ensure module augmentations are loaded
@@ -147,6 +149,17 @@ export async function buildApp(
 
   // Register database plugin
   await app.register(databasePlugin);
+
+  // The reviewer database is optional: a missing, stale, or inaccessible demo
+  // must not prevent the ordinary API or MCP server from starting.
+  if (app.config.MCP_ENABLED && app.mcpReviewerConfig.enabled) {
+    const reviewerRuntime = await createReviewerDatabaseRuntime(app.mcpReviewerConfig.databaseUrl ?? "");
+    app.decorate("mcpReviewerRuntime", reviewerRuntime);
+    app.addHook("onClose", async () => reviewerRuntime.close());
+    if (!reviewerRuntime.available) {
+      app.log.warn({ reason: reviewerRuntime.reason }, "MCP reviewer data is unavailable");
+    }
+  }
 
   // Register queue plugin (pg-boss)
   await app.register(queuePlugin);
@@ -336,6 +349,7 @@ export async function buildApp(
   if (app.config.MCP_ENABLED) {
     await registerMcpApprovalRoutes(app);
     const oauth = registerMcpOAuth(app, mcpOAuthOptions(app.config));
+    await registerMcpReviewerRoutes(app);
     await registerMcpOAuthInteraction(app, oauth);
     await registerMcpServer(app, oauth);
   }

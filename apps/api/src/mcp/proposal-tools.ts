@@ -12,6 +12,7 @@ import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
 import { mcpApprovalReplayCutoff, minimalMcpOutcome } from "./approval-retention.js";
 import { MemberTravelConflictError } from "@/errors.js";
 import { lockMcpAccount } from "@/mcp/revoke-account.js";
+import { reviewerGrantIsActive } from "@/mcp/reviewer-grants.js";
 import type { FastifyInstance } from "fastify";
 
 const id = z.string().uuid();
@@ -34,6 +35,9 @@ const proposalInput = z.strictObject({
 type McpProposalApp = Pick<FastifyInstance, "db"> & {
   controlDb?: AppDatabase;
   config: Pick<FastifyInstance["config"], "FRONTEND_URL">;
+  isReviewer?: boolean;
+  reviewerRevision?: string | null;
+  reviewerClientId?: string | null;
   mcpOAuth?: Pick<NonNullable<FastifyInstance["mcpOAuth"]>, "issuer">;
 };
 
@@ -51,7 +55,7 @@ export async function createMcpProposal(
   // Direct callers that use the live Fastify app predate the explicit control
   // DB runtime. In that case, grant checks and proposal writes share app.db.
   const controlDb = app.controlDb ?? app.db;
-  const verifyGrant = async (tx: AppTransaction) => {
+  const verifyGrant = async (tx: AppTransaction): Promise<{ grantId: string; revision: string } | null> => {
     if (!await lockMcpAccount(tx, actorId)) {
       throw new McpToolError("MCP_CONNECTION_REVOKED", "Reconnect Journiful to continue.");
     }
@@ -60,6 +64,25 @@ export async function createMcpProposal(
       .from(users)
       .where(and(eq(users.id, actorId), eq(users.status, "active"), isNull(users.deletedAt)))
       .limit(1);
+    if (app.isReviewer) {
+      if (
+        controlDb === app.db ||
+        !app.reviewerRevision ||
+        !app.reviewerClientId ||
+        !issuer ||
+        !await reviewerGrantIsActive(tx, {
+          issuer,
+          actorId,
+          grantId,
+          revision: app.reviewerRevision,
+          clientId: app.reviewerClientId,
+          requiredScope: "journiful:write",
+        })
+      ) {
+        throw new McpToolError("MCP_CONNECTION_REVOKED", "Reconnect Journiful to continue.");
+      }
+      return { grantId, revision: app.reviewerRevision };
+    }
     const [grant] = await tx
       .select({ key: mcpOAuthRecords.key })
       .from(mcpOAuthRecords)
@@ -74,15 +97,24 @@ export async function createMcpProposal(
     if (!account || !grant) {
       throw new McpToolError("MCP_CONNECTION_REVOKED", "Reconnect Journiful to continue.");
     }
+    return null;
   };
 
   let proposal: { id: string } | undefined;
   if (controlDb !== app.db) {
     // A successful fresh check authorizes this request to finish its demo-only
     // write. The transactions never span the control and demo databases.
-    await controlDb.transaction(verifyGrant);
+    const reviewerBinding = await controlDb.transaction(verifyGrant);
     [proposal] = await app.db.insert(mcpWriteProposals)
-      .values({ actorId, tripId, kind, payload, expiresAt })
+      .values({
+        actorId,
+        tripId,
+        kind,
+        payload,
+        oauthGrantId: reviewerBinding?.grantId ?? null,
+        reviewerRevision: reviewerBinding?.revision ?? null,
+        expiresAt,
+      })
       .returning({ id: mcpWriteProposals.id });
   } else {
     [proposal] = await app.db.transaction(async (tx) => {
@@ -92,7 +124,7 @@ export async function createMcpProposal(
   }
   if (!proposal) throw new McpToolError("PROPOSAL_FAILED", "Could not prepare this approval.");
   const origin = app.config.FRONTEND_URL.split(",")[0]?.trim() || "https://journiful.app";
-  const url = new URL("/mcp/approval", origin);
+  const url = new URL(app.isReviewer ? "/mcp/demo-approval" : "/mcp/approval", origin);
   url.searchParams.set("id", proposal.id);
   return { id: proposal.id, url: url.toString(), expiresAt };
 }
@@ -162,7 +194,36 @@ export function registerProposalTools(registry: McpToolRegistry): void {
     return { summary: `Review and approve the cancellation in Journiful: ${proposal.url}`, data: { proposal } };
   });
 
-  registry.register("apply_mcp_approval", { title: "Apply an approved Journiful change", description: "Apply a pending approved reservation import, trip invitation, or trip cancellation. Safe to retry after a successful result.", inputSchema: z.strictObject({ proposalId: id }), annotations: { ...write, idempotentHint: true }, scope: "journiful:write" }, async ({ proposalId }, { app, userId }) => {
+  registry.register("apply_mcp_approval", { title: "Apply an approved Journiful change", description: "Apply a pending approved reservation import, trip invitation, or trip cancellation. Safe to retry after a successful result.", inputSchema: z.strictObject({ proposalId: id }), annotations: { ...write, idempotentHint: true }, scope: "journiful:write" }, async ({ proposalId }, { app, userId, grantId }) => {
+    if (app.isReviewer) {
+      const [candidate] = await app.db.select({
+        oauthGrantId: mcpWriteProposals.oauthGrantId,
+        reviewerRevision: mcpWriteProposals.reviewerRevision,
+      })
+        .from(mcpWriteProposals)
+        .where(and(
+          eq(mcpWriteProposals.id, proposalId),
+          eq(mcpWriteProposals.actorId, userId),
+        ))
+        .limit(1);
+      if (
+        candidate?.oauthGrantId !== grantId ||
+        candidate.reviewerRevision !== app.reviewerRevision ||
+        !app.reviewerRevision ||
+        !app.reviewerClientId ||
+        !app.mcpOAuth?.issuer ||
+        !await reviewerGrantIsActive(app.controlDb, {
+          issuer: app.mcpOAuth.issuer,
+          actorId: userId,
+          grantId,
+          revision: app.reviewerRevision,
+          clientId: app.reviewerClientId,
+          requiredScope: "journiful:write",
+        })
+      ) {
+        throw new McpToolError("MCP_CONNECTION_REVOKED", "Reconnect Journiful to continue.");
+      }
+    }
     let cancellationWork: Awaited<ReturnType<typeof app.tripService.cancelTripInTransaction>> = null;
     const result = await app.db.transaction(async (tx) => {
       let invitationWork: { tripId: string; phoneNumbers: string[]; result: Awaited<ReturnType<InvitationService["createInvitations"]>> } | null = null;

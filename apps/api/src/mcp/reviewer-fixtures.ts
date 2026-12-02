@@ -82,6 +82,9 @@ export async function seedReviewerDemoFixture(
   }
 
   const fixtureTripIds = [ids.trip, ids.connectionTrip];
+  const reviewerPhoneNumber = ids.reviewer === REVIEWER_FIXTURE_IDS.reviewer
+    ? "demo:reviewer-account"
+    : `demo:r:${ids.reviewer.replaceAll("-", "").slice(0, 8)}`;
   const startDate = dateOnly(90);
   const endDate = dateOnly(93);
 
@@ -93,7 +96,7 @@ export async function seedReviewerDemoFixture(
       .values([
         {
           id: ids.reviewer,
-          phoneNumber: "demo:reviewer-account",
+          phoneNumber: reviewerPhoneNumber,
           displayName: "Journiful Reviewer",
         },
         {

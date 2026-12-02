@@ -113,6 +113,7 @@ export const mcpOAuthBrowserStates = pgTable(
     userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     reviewerRevision: varchar("reviewer_revision", { length: 64 }),
+    returnPath: varchar("return_path", { length: 512 }),
   },
   (table) => [
     index("mcp_oauth_browser_states_expires_at_idx").on(table.expiresAt),
@@ -131,6 +132,8 @@ export const mcpWriteProposals = pgTable(
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     outcome: jsonb("outcome").$type<Record<string, unknown>>(),
+    oauthGrantId: text("oauth_grant_id"),
+    reviewerRevision: varchar("reviewer_revision", { length: 64 }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [

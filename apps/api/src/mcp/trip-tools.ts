@@ -33,7 +33,7 @@ const writeAnnotations = { ...annotations, readOnlyHint: false, idempotentHint: 
 
 function tripUrl(app: McpToolApp, tripId: string) {
   const origin = app.config.FRONTEND_URL.split(",")[0]?.trim() || "https://journiful.app";
-  const url = new URL("/trips/detail", origin);
+  const url = new URL(app.isReviewer ? "/mcp/demo-trip" : "/trips/detail", origin);
   url.searchParams.set("id", tripId);
   return url.toString();
 }
