@@ -165,6 +165,7 @@ async function authorizeAccount(
       if (!options.existingPhone && !options.demoPassword) onAccountCreated(phone);
       if (options.demoPassword) {
         assert.match(options.demoPassword, /^[A-Za-z0-9_-]{43}$/, "MCP_SMOKE_DEMO_PASSWORD must be a 32-byte base64url credential");
+        await captureEvidence(page, "mcp-demo-password-form.png");
         await page.getByLabel("Demo password").fill(options.demoPassword);
         await page.getByRole("button", { name: "Continue with demo account" }).click();
       } else {
@@ -256,12 +257,14 @@ async function approveInApp(
   phone: string,
   signIn: boolean,
   demoPassword?: string,
+  evidencePrefix?: string,
 ) {
   await page.goto(proposal.url);
   if (signIn) {
     await page.getByRole("button", { name: "Continue to sign in" }).click();
     if (demoPassword) {
       await page.getByRole("link", { name: "Reviewer demo sign in" }).click();
+      await captureEvidence(page, "fe-demo-sign-in.png");
       await page.getByLabel("Demo password").fill(demoPassword);
       await page.getByRole("button", { name: "Sign in" }).click();
     } else {
@@ -280,11 +283,17 @@ async function approveInApp(
     await page.waitForURL((url) => url.pathname === "/mcp/approval" && url.searchParams.get("id") === proposal.id);
   }
   await page.getByRole("button", { name: "Approve change" }).waitFor();
+  if (evidencePrefix) {
+    await captureEvidence(page, `${evidencePrefix}-before.png`);
+  }
   const approveButton = page.getByRole("button", { name: "Approve change" });
   await approveButton.click();
   await approveButton.waitFor({ state: "hidden" });
   await page.reload();
   await page.getByRole("button", { name: "Approve change" }).waitFor({ state: "hidden" });
+  if (evidencePrefix) {
+    await captureEvidence(page, `${evidencePrefix}-after.png`);
+  }
 }
 
 async function applyAndReplay(client: ReturnType<typeof createMcpClient>, proposalId: string) {
@@ -341,14 +350,12 @@ async function main() {
     console.log(demoPassword
       ? "Connecting the seeded demo organizer and creating a local traveler through mock SMS…"
       : "Creating two local test accounts through Journiful OAuth and mock SMS…");
-    const organizerOAuthPage = await browser.newPage();
     const organizer = await authorizeAccount(
-      organizerOAuthPage,
+      page,
       "MCP Smoke Organizer",
       (phone) => cleanupPhones.push(phone),
       { captureConsent: Boolean(evidencePath), ...(demoPassword ? { demoPassword } : {}) },
     );
-    await organizerOAuthPage.close();
     const memberOAuthPage = await browser.newPage();
     const member = await authorizeAccount(memberOAuthPage, "MCP Smoke Member", (phone) => cleanupPhones.push(phone));
     await memberOAuthPage.close();
@@ -475,7 +482,7 @@ async function main() {
     });
     await client.call("update_trip_travel", { travelId: ownTravel.travel.id, changes: { details: "Organizer travel edited" } });
     const memberInvitation = await client.call<{ proposal: Proposal }>("preview_trip_invitation", { tripId, phoneNumbers: [member.phone] });
-    await approveInApp(page, memberInvitation.proposal, organizer.phone, true, demoPassword);
+    await approveInApp(page, memberInvitation.proposal, organizer.phone, true, demoPassword, "invitation-approval");
     await applyAndReplay(client, memberInvitation.proposal.id);
 
     const travelers = await client.call<{ travelers: { id: string; displayName: string }[] }>("list_trip_travelers", { tripId });
@@ -500,6 +507,7 @@ async function main() {
     await page.getByText(city.name, { exact: true }).first().waitFor();
     await page.getByText(`${eventName} edited`, { exact: true }).first().waitFor();
     await page.getByText(editedStay.stay.name, { exact: true }).first().waitFor();
+    await captureEvidence(page, "created-trip-detail.png");
     await page.goto(`${frontendBase}/trips/places?id=${encodeURIComponent(tripId)}`);
     await page.getByText(venue.name, { exact: true }).first().waitFor();
     await page.getByText("Pinned", { exact: true }).first().waitFor();
