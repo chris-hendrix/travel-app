@@ -28,12 +28,31 @@ describe("POST /api/auth/verify-code demo-password branch", () => {
   beforeEach(async () => {
     env.MCP_DEMO_PASSWORD_HASH = passwordHash;
     app = await buildApp({ fastify: { logger: false } });
+    await app.db
+      .update(users)
+      .set({
+        phoneNumber: REVIEWER_DEMO_PHONE,
+        displayName: "Journiful Demo",
+        role: "user",
+        status: "active",
+        deletedAt: null,
+      })
+      .where(eq(users.id, REVIEWER_DEMO_USER_ID));
     await seedReviewerDemo(app.db);
   });
 
   afterEach(async () => {
     await app.db.delete(trips).where(eq(trips.id, REVIEWER_DEMO_TRIP_ID));
-    await app.db.delete(users).where(eq(users.id, REVIEWER_DEMO_USER_ID));
+    await app.db
+      .update(users)
+      .set({
+        phoneNumber: REVIEWER_DEMO_PHONE,
+        displayName: "Journiful Demo",
+        role: "user",
+        status: "active",
+        deletedAt: null,
+      })
+      .where(eq(users.id, REVIEWER_DEMO_USER_ID));
     await app.db.delete(authAttempts).where(eq(authAttempts.phoneNumber, REVIEWER_DEMO_PHONE));
     await app.db.execute(
       sql`DELETE FROM rate_limit_entries WHERE key = ${`verify:${REVIEWER_DEMO_PHONE}`}`,

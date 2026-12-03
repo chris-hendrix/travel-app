@@ -5,7 +5,7 @@ import { env } from "@/config/env.js";
 import { members, trips, users } from "@/db/schema/index.js";
 import { buildTestApp } from "../helpers.js";
 import { callMcpTool, createMcpTestAccount, issueMcpTestToken, MCP_TEST_ORIGIN } from "../mcp-helpers.js";
-import { REVIEWER_DEMO_USER_ID } from "@/services/phone-auth.js";
+import { REVIEWER_DEMO_PHONE, REVIEWER_DEMO_USER_ID } from "@/services/phone-auth.js";
 import { REVIEWER_DEMO_TRIP_ID, seedReviewerDemo } from "../../scripts/seed-reviewer-demo.mts";
 import { acquireReviewerDemoTestLock } from "../reviewer-demo-lock.js";
 
@@ -154,7 +154,16 @@ describe("MCP trip tools", () => {
       if (createdTripId) await app.db.delete(trips).where(eq(trips.id, createdTripId));
       if (demoSeeded) {
         await app.db.delete(trips).where(eq(trips.id, REVIEWER_DEMO_TRIP_ID));
-        await app.db.delete(users).where(eq(users.id, REVIEWER_DEMO_USER_ID));
+        await app.db
+          .update(users)
+          .set({
+            phoneNumber: REVIEWER_DEMO_PHONE,
+            displayName: "Journiful Demo",
+            role: "user",
+            status: "active",
+            deletedAt: null,
+          })
+          .where(eq(users.id, REVIEWER_DEMO_USER_ID));
       }
     }
   });

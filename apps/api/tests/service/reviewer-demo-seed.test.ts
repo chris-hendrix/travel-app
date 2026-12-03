@@ -47,11 +47,20 @@ async function removeDemoFixture() {
     .where(eq(users.id, REVIEWER_DEMO_USER_ID))
     .limit(1);
   if (user?.phoneNumber === REVIEWER_DEMO_PHONE) {
-    await db.delete(users).where(eq(users.id, REVIEWER_DEMO_USER_ID));
+    await db
+      .update(users)
+      .set({
+        displayName: "Journiful Demo",
+        role: "user",
+        status: "active",
+        deletedAt: null,
+      })
+      .where(eq(users.id, REVIEWER_DEMO_USER_ID));
   }
 }
 
 describe("reviewer demo seed", () => {
+  beforeEach(removeDemoFixture);
   afterEach(removeDemoFixture);
 
   it("seeds one ordinary account with a trip, event, stay, travel leg, and pinned place idempotently", async () => {

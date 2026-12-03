@@ -1,14 +1,24 @@
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, afterAll, afterEach, beforeAll, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../helpers.js";
 import { generateUniquePhone } from "../test-utils.js";
 import { db } from "@/config/database.js";
 import { sql } from "drizzle-orm";
 import { REVIEWER_DEMO_PHONE } from "@/services/phone-auth.js";
+import { acquireReviewerDemoTestLock } from "../reviewer-demo-lock.js";
 
 describe("POST /api/auth/request-code", () => {
   let app: FastifyInstance;
+  let releaseReviewerDemoTestLock: (() => Promise<void>) | undefined;
   const testPhones: string[] = [];
+
+  beforeAll(async () => {
+    releaseReviewerDemoTestLock = await acquireReviewerDemoTestLock();
+  });
+
+  afterAll(async () => {
+    await releaseReviewerDemoTestLock?.();
+  });
 
   function newPhone(): string {
     const phone = generateUniquePhone();

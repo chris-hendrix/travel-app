@@ -36,12 +36,31 @@ describe("reviewer demo credential service", () => {
   beforeEach(async () => {
     env.MCP_DEMO_PASSWORD_HASH = hashPassword(validPassword);
     app = await buildApp();
+    await app.db
+      .update(users)
+      .set({
+        phoneNumber: REVIEWER_DEMO_PHONE,
+        displayName: "Journiful Demo",
+        role: "user",
+        status: "active",
+        deletedAt: null,
+      })
+      .where(eq(users.id, REVIEWER_DEMO_USER_ID));
     await seedReviewerDemo(app.db);
   });
 
   afterEach(async () => {
     await app.db.delete(trips).where(eq(trips.id, REVIEWER_DEMO_TRIP_ID));
-    await app.db.delete(users).where(eq(users.id, REVIEWER_DEMO_USER_ID));
+    await app.db
+      .update(users)
+      .set({
+        phoneNumber: REVIEWER_DEMO_PHONE,
+        displayName: "Journiful Demo",
+        role: "user",
+        status: "active",
+        deletedAt: null,
+      })
+      .where(eq(users.id, REVIEWER_DEMO_USER_ID));
     await app.db.delete(authAttempts).where(eq(authAttempts.phoneNumber, REVIEWER_DEMO_PHONE));
     env.MCP_DEMO_PASSWORD_HASH = originalHash;
     await app.close();

@@ -182,7 +182,16 @@ describe("Journiful MCP SMS account linking", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await app.db.delete(trips).where(eq(trips.id, REVIEWER_DEMO_TRIP_ID));
-    await app.db.delete(users).where(eq(users.id, REVIEWER_DEMO_USER_ID));
+    await app.db
+      .update(users)
+      .set({
+        phoneNumber: REVIEWER_DEMO_PHONE,
+        displayName: "Journiful Demo",
+        role: "user",
+        status: "active",
+        deletedAt: null,
+      })
+      .where(eq(users.id, REVIEWER_DEMO_USER_ID));
     await app.db
       .delete(authAttempts)
       .where(eq(authAttempts.phoneNumber, REVIEWER_DEMO_PHONE));
@@ -230,10 +239,9 @@ describe("Journiful MCP SMS account linking", () => {
 
   it("fails closed for a wrong password or a missing demo hash without creating a user or sending SMS", async () => {
     const [existing] = await app.db
-      .select({ id: users.id })
+      .select()
       .from(users)
       .where(eq(users.phoneNumber, REVIEWER_DEMO_PHONE));
-    expect(existing).toBeUndefined();
     const { interaction, csrf } = await start();
 
     const wrongPassword = await request("POST", `${interaction}/demo`, {
@@ -254,20 +262,19 @@ describe("Journiful MCP SMS account linking", () => {
     });
     expect(disabled.statusCode).toBe(403);
     const [after] = await app.db
-      .select({ id: users.id })
+      .select()
       .from(users)
       .where(eq(users.phoneNumber, REVIEWER_DEMO_PHONE));
-    expect(after).toBeUndefined();
+    expect(after).toEqual(existing);
     expect(app.verificationService.sendCode).not.toHaveBeenCalled();
     expect(checkCode).not.toHaveBeenCalled();
   });
 
   it("blocks the reserved demo phone from the MCP SMS and code paths", async () => {
     const [existing] = await app.db
-      .select({ id: users.id })
+      .select()
       .from(users)
       .where(eq(users.phoneNumber, REVIEWER_DEMO_PHONE));
-    expect(existing).toBeUndefined();
     const { interaction, csrf } = await start();
 
     const sms = await request("POST", `${interaction}/sms`, {
@@ -291,10 +298,10 @@ describe("Journiful MCP SMS account linking", () => {
     expect(checkCode).not.toHaveBeenCalled();
     expect(app.verificationService.sendCode).not.toHaveBeenCalled();
     const [after] = await app.db
-      .select({ id: users.id })
+      .select()
       .from(users)
       .where(eq(users.phoneNumber, REVIEWER_DEMO_PHONE));
-    expect(after).toBeUndefined();
+    expect(after).toEqual(existing);
   });
 
   it("links an existing account without enrollment only after an explicit decision", async () => {
