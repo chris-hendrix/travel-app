@@ -1,7 +1,16 @@
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { buildApp } from "@/app.js";
 import { env } from "@/config/env.js";
 import {
