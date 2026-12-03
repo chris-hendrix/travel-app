@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { env } from "@/config/env.js";
 import { authAttempts, trips, users } from "@/db/schema/index.js";
 import {
@@ -14,6 +14,7 @@ import {
   REVIEWER_DEMO_TRIP_ID,
   seedReviewerDemo,
 } from "../../scripts/seed-reviewer-demo.mts";
+import { acquireReviewerDemoTestLock } from "../reviewer-demo-lock.js";
 
 const validPassword = randomBytes(32).toString("base64url");
 const hashPassword = (password: string) =>
@@ -21,7 +22,16 @@ const hashPassword = (password: string) =>
 
 describe("reviewer demo credential service", () => {
   let app: FastifyInstance;
+  let releaseReviewerDemoTestLock: (() => Promise<void>) | undefined;
   const originalHash = env.MCP_DEMO_PASSWORD_HASH;
+
+  beforeAll(async () => {
+    releaseReviewerDemoTestLock = await acquireReviewerDemoTestLock();
+  });
+
+  afterAll(async () => {
+    await releaseReviewerDemoTestLock?.();
+  });
 
   beforeEach(async () => {
     env.MCP_DEMO_PASSWORD_HASH = hashPassword(validPassword);

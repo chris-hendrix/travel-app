@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/config/database.js";
 import {
@@ -19,6 +19,17 @@ import {
   seedReviewerDemo,
 } from "../../scripts/seed-reviewer-demo.mts";
 import { generateUniquePhone } from "../test-utils.js";
+import { acquireReviewerDemoTestLock } from "../reviewer-demo-lock.js";
+
+let releaseReviewerDemoTestLock: (() => Promise<void>) | undefined;
+
+beforeAll(async () => {
+  releaseReviewerDemoTestLock = await acquireReviewerDemoTestLock();
+});
+
+afterAll(async () => {
+  await releaseReviewerDemoTestLock?.();
+});
 
 async function removeDemoFixture() {
   const [trip] = await db
