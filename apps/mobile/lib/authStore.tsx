@@ -15,6 +15,7 @@ import {
   meBodyOptions,
   requestCode as requestAuthCode,
   verifyCode as verifyAuthCode,
+  demoSignIn as demoSignInApi,
   completeProfile as completeAuthProfile,
   signOutServer,
 } from "@/lib/queries/auth";
@@ -344,6 +345,7 @@ type AuthValue = {
   pendingPhone: string | null;
   requestCode: (phoneNumber: string) => Promise<void>;
   verifyCode: (code: string) => Promise<{ requiresProfile: boolean }>;
+  demoSignIn: (password: string) => Promise<{ requiresProfile: boolean }>;
   completeProfile: (displayName: string) => Promise<void>;
   signOut: () => Promise<void>;
   /**
@@ -519,6 +521,24 @@ export function AuthProvider({
     [pendingPhone, queryClient, adoptIdentity],
   );
 
+  const demoSignIn = useCallback(async (password: string) => {
+    const { user: apiUser, requiresProfile } = await demoSignInApi(password);
+    setPendingPhone(null);
+    setUser({
+      id: apiUser.id,
+      phoneNumber: apiUser.phoneNumber,
+      displayName: apiUser.displayName ?? "",
+      profileComplete: !requiresProfile,
+    });
+    setIsAdmin(false);
+    setImpersonating(null);
+    setStatus("signed-in");
+    setSignedIn(true);
+    resetCacheForNewSession(queryClient);
+    await adoptIdentity();
+    return { requiresProfile };
+  }, [queryClient, adoptIdentity]);
+
   const completeProfile = useCallback(async (displayName: string) => {
     // The real endpoint: POSTs `/auth/complete-profile`, persists the
     // refreshed token via `setToken`, and reads the user back from
@@ -626,6 +646,7 @@ export function AuthProvider({
       pendingPhone,
       requestCode,
       verifyCode,
+      demoSignIn,
       completeProfile,
       signOut,
       deleteAccount,
@@ -639,6 +660,7 @@ export function AuthProvider({
       pendingPhone,
       requestCode,
       verifyCode,
+      demoSignIn,
       completeProfile,
       signOut,
       deleteAccount,

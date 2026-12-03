@@ -37,7 +37,9 @@ export function TextField({
   autoFocus,
   maxLength,
   autoComplete,
+  autoCapitalize,
   textContentType,
+  secureTextEntry,
   centered,
 }: {
   /**
@@ -78,6 +80,10 @@ export function TextField({
    *  styling on the field, because typing six digits correctly is the
    *  one thing a thumb is bad at. */
   autoComplete?: TextInputProps["autoComplete"];
+  /** Use the platform's hidden-entry treatment for credentials. */
+  secureTextEntry?: boolean;
+  /** Disable automatic capitalization when the value is case-sensitive. */
+  autoCapitalize?: TextInputProps["autoCapitalize"];
   textContentType?: TextInputProps["textContentType"];
   /**
    * One short value, read as a unit: six digits of a code, centred and
@@ -160,7 +166,9 @@ export function TextField({
           autoFocus={autoFocus}
           maxLength={maxLength}
           autoComplete={autoComplete}
+          autoCapitalize={autoCapitalize}
           textContentType={textContentType}
+          secureTextEntry={secureTextEntry}
           // The label is drawn above the box rather than bound to it, so
           // the box carries it too: without this the input's name is the
           // placeholder, and a screen reader reading two fields on one

@@ -22,32 +22,33 @@ export const requestCodeSchema = z.object({
   }),
 });
 
+const authPhoneNumber = z
+  .string()
+  .min(10, { error: "Phone number must be at least 10 characters" })
+  .max(20, { error: "Phone number must not exceed 20 characters" });
+
 /**
- * Validates phone number and verification code for authentication
- * - Phone number: 10-20 characters
- * - Code: exactly 6 digits
+ * Existing SMS verification stays six digits and consent-required. The
+ * second shape is only accepted by the existing auth endpoint so the server
+ * can route the fixed demo account's 32-byte base64url password without a
+ * new session or API route; the controller binds it to that one phone.
  */
-export const verifyCodeSchema = z.object({
-  phoneNumber: z
-    .string()
-    .min(10, {
-      error: "Phone number must be at least 10 characters",
-    })
-    .max(20, {
-      error: "Phone number must not exceed 20 characters",
-    }),
-  code: z
-    .string()
-    .length(6, {
+export const verifyCodeSchema = z.union([
+  z.object({
+    phoneNumber: authPhoneNumber,
+    code: z.string().length(6, {
       error: "Verification code must be exactly 6 characters",
-    })
-    .regex(/^\d{6}$/, {
+    }).regex(/^\d{6}$/, {
       error: "Verification code must contain only digits",
     }),
-  smsConsent: z.boolean().refine((v) => v === true, {
-    error: "SMS consent is required",
+    smsConsent: z.literal(true),
   }),
-});
+  z.object({
+    phoneNumber: authPhoneNumber,
+    code: z.string().length(43).regex(/^[A-Za-z0-9_-]{43}$/),
+    smsConsent: z.literal(false),
+  }),
+]);
 
 /**
  * Validates user profile information during onboarding

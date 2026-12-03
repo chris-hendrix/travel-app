@@ -8,10 +8,12 @@ import { validatePhoneNumber } from "@/utils/phone.js";
 import { auditLog } from "@/utils/audit.js";
 import { AccountLockedError, PermissionDeniedError } from "../errors.js";
 import { LOCKOUT_DURATION_MINUTES } from "@/services/auth.service.js";
+import type { User } from "@/db/schema/index.js";
 import {
   finishSmsSignIn,
   REVIEWER_DEMO_PHONE,
   verifyPhoneCode,
+  verifyReviewerDemoPassword,
 } from "@/services/phone-auth.js";
 
 /**
@@ -121,17 +123,32 @@ export const authController = {
 
     const e164PhoneNumber = phoneValidation.e164;
 
-    if (e164PhoneNumber === REVIEWER_DEMO_PHONE) {
-      throw new PermissionDeniedError(
-        "This account cannot use SMS sign-in.",
-      );
-    }
-
     try {
       const { authService } = request.server;
-      await verifyPhoneCode(request, e164PhoneNumber, code);
-      const user = await authService.getOrCreateUser(e164PhoneNumber);
-      await finishSmsSignIn(request, user, smsConsent);
+      let user: User;
+      if (e164PhoneNumber === REVIEWER_DEMO_PHONE) {
+        if (smsConsent !== false || !/^[A-Za-z0-9_-]{43}$/.test(code)) {
+          throw new PermissionDeniedError(
+            "This account cannot use SMS sign-in.",
+          );
+        }
+        const demoUser = await verifyReviewerDemoPassword(
+          request.server,
+          e164PhoneNumber,
+          code,
+        );
+        if (!demoUser) throw new PermissionDeniedError("Invalid sign-in credential.");
+        user = demoUser;
+      } else {
+        // The shared request schema allows the bounded demo-password shape so
+        // it can reuse this endpoint. Keep every other account on six-digit SMS.
+        if (smsConsent !== true || !/^\d{6}$/.test(code)) {
+          throw new PermissionDeniedError("SMS verification requires a six-digit code.");
+        }
+        await verifyPhoneCode(request, e164PhoneNumber, code);
+        user = await authService.getOrCreateUser(e164PhoneNumber);
+        await finishSmsSignIn(request, user, smsConsent);
+      }
 
       // Generate JWT token
       const token = authService.generateToken(user);

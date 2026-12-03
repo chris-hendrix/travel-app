@@ -131,6 +131,33 @@ export async function verifyCode(
   return { user: body.user, requiresProfile: body.requiresProfile };
 }
 
+/**
+ * Sign the private demo account into the normal app session. The API routes
+ * this bounded credential shape through the existing verify endpoint and
+ * stores the returned ordinary app JWT exactly like SMS verification.
+ */
+export async function demoSignIn(password: string): Promise<VerifyCodeResult> {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(password)) {
+    throw new Error("Enter the private demo password.");
+  }
+  const body = await apiFetch<{
+    success: true;
+    user: VerifyUser;
+    token: string;
+    requiresProfile: boolean;
+  }>("/auth/verify-code", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      phoneNumber: "+12145550100",
+      code: password,
+      smsConsent: false,
+    }),
+  });
+  await setToken(body.token);
+  return { user: body.user, requiresProfile: body.requiresProfile };
+}
+
 /** Mutation wrapper for screens that fire `verifyCode` via TanStack Query. */
 export const verifyCodeOptions = () =>
   mutationOptions({
