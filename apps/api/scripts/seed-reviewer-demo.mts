@@ -4,16 +4,19 @@ import { and, eq } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { db, pool } from "../src/config/database.js";
 import * as schema from "../src/db/schema/index.js";
+import {
+  REVIEWER_DEMO_PHONE,
+  REVIEWER_DEMO_USER_ID,
+} from "../src/services/phone-auth.js";
 
-export const REVIEWER_DEMO_USER_ID = "10000000-0000-4000-8000-000000000001";
 export const REVIEWER_DEMO_TRIP_ID = "10000000-0000-4000-8000-000000000002";
 export const REVIEWER_DEMO_MEMBER_ID = "10000000-0000-4000-8000-000000000003";
 export const REVIEWER_DEMO_EVENT_ID = "10000000-0000-4000-8000-000000000004";
 export const REVIEWER_DEMO_STAY_ID = "10000000-0000-4000-8000-000000000005";
 export const REVIEWER_DEMO_TRAVEL_ID = "10000000-0000-4000-8000-000000000006";
 export const REVIEWER_DEMO_PLACE_ID = "10000000-0000-4000-8000-000000000007";
-export const REVIEWER_DEMO_PHONE = "+12145550100";
 export const REVIEWER_DEMO_NAME = "Journiful Demo";
+export { REVIEWER_DEMO_PHONE, REVIEWER_DEMO_USER_ID };
 
 type Database = NodePgDatabase<typeof schema>;
 

@@ -52,6 +52,10 @@ const envSchema = z.object({
   JWT_SECRET: z
     .string()
     .min(32, "JWT_SECRET must be at least 32 characters for security"),
+  // Optional one-off credential for the seeded Journiful reviewer account.
+  // The API starts with this unset; demo sign-in must remain disabled then.
+  // Store only the SHA-256 hex digest of the random base64url password here.
+  MCP_DEMO_PASSWORD_HASH: z.string().optional(),
 
   // Frontend (supports comma-separated list for CORS multiple origins)
   FRONTEND_URL: z
