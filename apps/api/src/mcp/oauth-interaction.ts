@@ -310,10 +310,13 @@ export async function registerMcpOAuthInteraction(
     async function getActiveUser(state: BrowserState) {
       if (!state.userId) return null;
       const user = await app.authService.getUserById(state.userId);
+      const isReviewerDemoUser =
+        user?.id === REVIEWER_DEMO_USER_ID &&
+        user.phoneNumber === REVIEWER_DEMO_PHONE;
       if (
         !availableUser(user) ||
         (isReviewPhone(user.phoneNumber) &&
-          user.phoneNumber !== REVIEWER_DEMO_PHONE)
+          !isReviewerDemoUser)
       ) return null;
       return user;
     }
