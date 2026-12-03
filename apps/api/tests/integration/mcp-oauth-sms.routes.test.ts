@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "@/app.js";
 import { env } from "@/config/env.js";
 import {
+  authAttempts,
   invitations,
+  mcpOAuthBrowserStates,
   mcpOAuthRecords,
   members,
   rateLimitEntries,
@@ -19,10 +21,15 @@ import {
   registerMcpOAuthInteraction,
 } from "@/mcp/oauth-interaction.js";
 import { generateUniquePhone } from "../test-utils.js";
+import { REVIEWER_DEMO_PHONE, REVIEWER_DEMO_USER_ID } from "@/services/phone-auth.js";
+import { REVIEWER_DEMO_TRIP_ID, seedReviewerDemo } from "../../scripts/seed-reviewer-demo.mts";
+import { acquireReviewerDemoTestLock } from "../reviewer-demo-lock.js";
 
 const issuer = "https://api.mcp.test";
 const redirectUri = "http://127.0.0.1:41234/callback";
 const smsCode = "246810";
+const demoPassword = randomBytes(32).toString("base64url");
+const demoPasswordHash = createHash("sha256").update(demoPassword).digest("hex");
 
 describe("Journiful MCP SMS account linking", () => {
   let app: FastifyInstance;
@@ -37,6 +44,15 @@ describe("Journiful MCP SMS account linking", () => {
     "x-forwarded-for": "",
   };
   const cookies = new Map<string, string>();
+  let releaseReviewerDemoTestLock: (() => Promise<void>) | undefined;
+
+  beforeAll(async () => {
+    releaseReviewerDemoTestLock = await acquireReviewerDemoTestLock();
+  });
+
+  afterAll(async () => {
+    await releaseReviewerDemoTestLock?.();
+  });
 
   async function request(
     method: "GET" | "POST",
@@ -132,6 +148,7 @@ describe("Journiful MCP SMS account linking", () => {
     phoneNumber = generateUniquePhone();
     headers["x-forwarded-for"] = `192.0.2.${randomInt(1, 255)}`;
     env.TRUST_PROXY = true;
+    env.MCP_DEMO_PASSWORD_HASH = demoPasswordHash;
     app = await buildApp({
       fastify: { logger: false },
       disableUnderPressure: true,
@@ -164,7 +181,120 @@ describe("Journiful MCP SMS account linking", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    await app.db.delete(trips).where(eq(trips.id, REVIEWER_DEMO_TRIP_ID));
+    await app.db.delete(users).where(eq(users.id, REVIEWER_DEMO_USER_ID));
+    await app.db
+      .delete(authAttempts)
+      .where(eq(authAttempts.phoneNumber, REVIEWER_DEMO_PHONE));
     await app.close();
+  });
+
+  it("authenticates the fixed demo account through normal OAuth consent without SMS", async () => {
+    await seedReviewerDemo(app.db);
+    const reviewPhones = app.config.REVIEW_PHONES;
+    app.config.REVIEW_PHONES = [...reviewPhones, REVIEWER_DEMO_PHONE];
+    const { interaction, csrf, verifier } = await start();
+    expect((await request("GET", interaction)).body).toContain('name="password"');
+
+    const password = await request("POST", `${interaction}/demo`, {
+      csrf,
+      phoneNumber: REVIEWER_DEMO_PHONE,
+      password: demoPassword,
+    });
+    expect(password.statusCode).toBe(303);
+    const consent = await request("GET", interaction);
+    expect(consent.statusCode).toBe(200);
+    expect(consent.body).toContain("Journiful Demo");
+    expect(consent.body).toContain("Allow Journiful access?");
+    expect(app.verificationService.sendCode).not.toHaveBeenCalled();
+    expect(checkCode).not.toHaveBeenCalled();
+
+    const redirect = await complete(interaction, csrf, "approve");
+    const grant = await request("POST", "/mcp/oauth/token", {
+      grant_type: "authorization_code",
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      code_verifier: verifier,
+      code: redirect.searchParams.get("code")!,
+      resource: `${issuer}/mcp`,
+    });
+    expect(grant.statusCode).toBe(200);
+    expect(grant.json().access_token).toBeTypeOf("string");
+    const rows = await app.db
+      .select()
+      .from(mcpOAuthRecords)
+      .where(eq(mcpOAuthRecords.userId, REVIEWER_DEMO_USER_ID));
+    expect(rows.length).toBeGreaterThan(0);
+    app.config.REVIEW_PHONES = reviewPhones;
+  });
+
+  it("fails closed for a wrong password or a missing demo hash without creating a user or sending SMS", async () => {
+    const [existing] = await app.db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.phoneNumber, REVIEWER_DEMO_PHONE));
+    expect(existing).toBeUndefined();
+    const { interaction, csrf } = await start();
+
+    const wrongPassword = await request("POST", `${interaction}/demo`, {
+      csrf,
+      phoneNumber: REVIEWER_DEMO_PHONE,
+      password: "wrong-password",
+    });
+    expect(wrongPassword.statusCode).toBe(403);
+    expect(wrongPassword.body).toContain("Could not sign in with this demo credential.");
+    expect(app.verificationService.sendCode).not.toHaveBeenCalled();
+    expect(checkCode).not.toHaveBeenCalled();
+
+    app.config.MCP_DEMO_PASSWORD_HASH = undefined;
+    const disabled = await request("POST", `${interaction}/demo`, {
+      csrf,
+      phoneNumber: REVIEWER_DEMO_PHONE,
+      password: demoPassword,
+    });
+    expect(disabled.statusCode).toBe(403);
+    const [after] = await app.db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.phoneNumber, REVIEWER_DEMO_PHONE));
+    expect(after).toBeUndefined();
+    expect(app.verificationService.sendCode).not.toHaveBeenCalled();
+    expect(checkCode).not.toHaveBeenCalled();
+  });
+
+  it("blocks the reserved demo phone from the MCP SMS and code paths", async () => {
+    const [existing] = await app.db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.phoneNumber, REVIEWER_DEMO_PHONE));
+    expect(existing).toBeUndefined();
+    const { interaction, csrf } = await start();
+
+    const sms = await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber: REVIEWER_DEMO_PHONE,
+      smsConsent: "on",
+    });
+    expect(sms.statusCode).toBe(403);
+    expect(app.verificationService.sendCode).not.toHaveBeenCalled();
+
+    const uid = decodeURIComponent(interaction.split("/").at(-1)!);
+    await app.db
+      .update(mcpOAuthBrowserStates)
+      .set({ phoneNumber: REVIEWER_DEMO_PHONE })
+      .where(eq(mcpOAuthBrowserStates.uid, uid));
+    const verify = await request("POST", `${interaction}/verify`, {
+      csrf,
+      code: smsCode,
+    });
+    expect(verify.statusCode).toBe(403);
+    expect(checkCode).not.toHaveBeenCalled();
+    expect(app.verificationService.sendCode).not.toHaveBeenCalled();
+    const [after] = await app.db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.phoneNumber, REVIEWER_DEMO_PHONE));
+    expect(after).toBeUndefined();
   });
 
   it("links an existing account without enrollment only after an explicit decision", async () => {

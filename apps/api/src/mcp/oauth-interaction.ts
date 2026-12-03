@@ -12,6 +12,7 @@ import { primaryOrigin } from "@/config/env.js";
 import { incrementRateLimitCounter } from "@/db/rate-limit-counter.js";
 import {
   mcpOAuthBrowserStates,
+  users,
   type User,
 } from "@/db/schema/index.js";
 import { AccountLockedError, InvalidCodeError } from "@/errors.js";
@@ -24,7 +25,13 @@ import {
   getOrCreatePhoneUser,
   LOCKOUT_DURATION_MINUTES,
 } from "@/services/auth.service.js";
-import { finishSmsSignIn, verifyPhoneCode } from "@/services/phone-auth.js";
+import {
+  finishSmsSignIn,
+  REVIEWER_DEMO_PHONE,
+  REVIEWER_DEMO_USER_ID,
+  verifyPhoneCode,
+  verifyReviewerDemoPassword,
+} from "@/services/phone-auth.js";
 import { auditLog } from "@/utils/audit.js";
 import { validatePhoneNumber } from "@/utils/phone.js";
 import type { AppDatabase } from "@/types/index.js";
@@ -303,7 +310,11 @@ export async function registerMcpOAuthInteraction(
     async function getActiveUser(state: BrowserState) {
       if (!state.userId) return null;
       const user = await app.authService.getUserById(state.userId);
-      if (!availableUser(user) || isReviewPhone(user.phoneNumber)) return null;
+      if (
+        !availableUser(user) ||
+        (isReviewPhone(user.phoneNumber) &&
+          user.phoneNumber !== REVIEWER_DEMO_PHONE)
+      ) return null;
       return user;
     }
 
@@ -328,6 +339,9 @@ export async function registerMcpOAuthInteraction(
       const status = error?.status ?? 200;
 
       if (!state.phoneNumber) {
+        const demoLoginEnabled =
+          !!app.config.MCP_DEMO_PASSWORD_HASH &&
+          /^[a-fA-F0-9]{64}$/.test(app.config.MCP_DEMO_PASSWORD_HASH);
         return page(
           reply,
           "Connect Journiful",
@@ -348,7 +362,19 @@ export async function registerMcpOAuthInteraction(
             </label>
             <p><a href="${frontend}/sms-terms">SMS Terms</a> · <a href="${frontend}/privacy">Privacy Policy</a></p>
             <button>Send code</button>
-          </form>`,
+          </form>
+          ${demoLoginEnabled ? `
+          <hr>
+          <h2>Reviewer demo sign-in</h2>
+          <p>Use the private demo credential to connect the Journiful sample account.</p>
+          <form method="post" action="${action}/demo">
+            ${csrf}
+            <input type="hidden" name="phoneNumber" value="${REVIEWER_DEMO_PHONE}">
+            <label for="demoPassword">Demo password</label>
+            <input id="demoPassword" name="password" type="password" autocomplete="current-password"
+              required minlength="43" maxlength="43">
+            <button>Continue with demo account</button>
+          </form>` : ""}`,
           status,
         );
       }
@@ -519,7 +545,7 @@ export async function registerMcpOAuthInteraction(
             status: 400,
           });
         }
-        if (isReviewPhone(phone)) {
+        if (phone === REVIEWER_DEMO_PHONE || isReviewPhone(phone)) {
           return view(reply, interaction, state, {
             message: accountUnavailable,
             status: 403,
@@ -578,7 +604,10 @@ export async function registerMcpOAuthInteraction(
             status: 400,
           });
         }
-        if (isReviewPhone(state.phoneNumber)) {
+        if (
+          state.phoneNumber === REVIEWER_DEMO_PHONE ||
+          isReviewPhone(state.phoneNumber)
+        ) {
           return view(reply, interaction, state, {
             message: accountUnavailable,
             status: 403,
@@ -622,6 +651,92 @@ export async function registerMcpOAuthInteraction(
         await finishSmsSignIn(request, user, true);
         auditLog(request, "mcp.oauth.sms_verified", {
           metadata: { userId: user.id },
+        });
+        return interactionRedirect(reply, interaction.uid);
+      }),
+    );
+
+    app.post<InteractionRoute>(
+      `${route}/demo`,
+      {
+        bodyLimit: 4096,
+        config: { rateLimit: verifyCodeRateLimitConfig },
+        preValidation: withoutSqlParameters(preparePost),
+      },
+      withoutSqlParameters(async (request, reply) => {
+        const { interaction, state } = postContexts.get(request)!;
+        if (state.userId) return restartMessage(reply);
+        if (request.body.phoneNumber?.trim() !== REVIEWER_DEMO_PHONE) {
+          return view(reply, interaction, state, {
+            message: "Could not sign in with this demo credential.",
+            status: 403,
+          });
+        }
+
+        let verifiedUser: User | null;
+        try {
+          verifiedUser = await verifyReviewerDemoPassword(
+            app,
+            REVIEWER_DEMO_PHONE,
+            request.body.password ?? "",
+          );
+        } catch (error) {
+          if (error instanceof AccountLockedError) {
+            reply.header("Retry-After", String(LOCKOUT_DURATION_MINUTES * 60));
+            return view(reply, interaction, state, {
+              message: error.message,
+              status: 429,
+            });
+          }
+          request.log.warn("Could not verify the reviewer demo credential");
+          return view(reply, interaction, state, {
+            message: "Could not sign in with this demo credential.",
+            status: 403,
+          });
+        }
+        if (!verifiedUser) {
+          return view(reply, interaction, state, {
+            message: "Could not sign in with this demo credential.",
+            status: 403,
+          });
+        }
+
+        const bound = await app.db.transaction(async (tx) => {
+          await lockPhoneAccount(tx, REVIEWER_DEMO_PHONE);
+          const [currentUser] = await tx
+            .select()
+            .from(users)
+            .where(
+              and(
+                eq(users.id, REVIEWER_DEMO_USER_ID),
+                eq(users.phoneNumber, REVIEWER_DEMO_PHONE),
+                eq(users.status, "active"),
+                isNull(users.deletedAt),
+              ),
+            )
+            .for("update");
+          if (!currentUser || currentUser.role === "admin") return null;
+
+          const [updated] = await tx
+            .update(mcpOAuthBrowserStates)
+            .set({
+              phoneNumber: REVIEWER_DEMO_PHONE,
+              userId: currentUser.id,
+            })
+            .where(and(stateMatches(state), isNull(mcpOAuthBrowserStates.userId)))
+            .returning({ uid: mcpOAuthBrowserStates.uid });
+          return updated ? currentUser : undefined;
+        });
+        if (bound === undefined) return restartMessage(reply);
+        if (!bound) {
+          return view(reply, interaction, state, {
+            message: "This Journiful account can't connect right now.",
+            status: 403,
+          });
+        }
+
+        auditLog(request, "mcp.oauth.demo_verified", {
+          metadata: { userId: bound.id },
         });
         return interactionRedirect(reply, interaction.uid);
       }),
