@@ -1,9 +1,10 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../helpers.js";
 import { generateUniquePhone } from "../test-utils.js";
 import { db } from "@/config/database.js";
 import { sql } from "drizzle-orm";
+import { REVIEWER_DEMO_PHONE } from "@/services/phone-auth.js";
 
 describe("POST /api/auth/request-code", () => {
   let app: FastifyInstance;
@@ -93,6 +94,21 @@ describe("POST /api/auth/request-code", () => {
 
       expect(response2.statusCode).toBe(200);
     });
+  });
+
+  it("does not send SMS to the reserved demo account", async () => {
+    app = await buildApp();
+    testPhones.push(REVIEWER_DEMO_PHONE);
+    const sendCode = vi.spyOn(app.verificationService, "sendCode");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/auth/request-code",
+      payload: { phoneNumber: REVIEWER_DEMO_PHONE, smsConsent: true },
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(sendCode).not.toHaveBeenCalled();
   });
 
   describe("Validation Errors", () => {

@@ -6,9 +6,13 @@ import type {
 } from "@journiful/shared/schemas";
 import { validatePhoneNumber } from "@/utils/phone.js";
 import { auditLog } from "@/utils/audit.js";
-import { AccountLockedError } from "../errors.js";
+import { AccountLockedError, PermissionDeniedError } from "../errors.js";
 import { LOCKOUT_DURATION_MINUTES } from "@/services/auth.service.js";
-import { finishSmsSignIn, verifyPhoneCode } from "@/services/phone-auth.js";
+import {
+  finishSmsSignIn,
+  REVIEWER_DEMO_PHONE,
+  verifyPhoneCode,
+} from "@/services/phone-auth.js";
 
 /**
  * Authentication Controller
@@ -45,6 +49,12 @@ export const authController = {
     }
 
     const e164PhoneNumber = phoneValidation.e164;
+
+    if (e164PhoneNumber === REVIEWER_DEMO_PHONE) {
+      throw new PermissionDeniedError(
+        "This account cannot use SMS sign-in.",
+      );
+    }
 
     try {
       const { verificationService } = request.server;
@@ -110,6 +120,12 @@ export const authController = {
     }
 
     const e164PhoneNumber = phoneValidation.e164;
+
+    if (e164PhoneNumber === REVIEWER_DEMO_PHONE) {
+      throw new PermissionDeniedError(
+        "This account cannot use SMS sign-in.",
+      );
+    }
 
     try {
       const { authService } = request.server;
