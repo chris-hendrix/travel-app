@@ -2,9 +2,12 @@ import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { env } from "@/config/env.js";
-import { members, trips } from "@/db/schema/index.js";
+import { members, trips, users } from "@/db/schema/index.js";
 import { buildTestApp } from "../helpers.js";
-import { callMcpTool, createMcpTestAccount, MCP_TEST_ORIGIN } from "../mcp-helpers.js";
+import { callMcpTool, createMcpTestAccount, issueMcpTestToken, MCP_TEST_ORIGIN } from "../mcp-helpers.js";
+import { REVIEWER_DEMO_USER_ID } from "@/services/phone-auth.js";
+import { REVIEWER_DEMO_TRIP_ID, seedReviewerDemo } from "../../scripts/seed-reviewer-demo.mts";
+import { acquireReviewerDemoTestLock } from "../reviewer-demo-lock.js";
 
 const frontend = "http://localhost:8081";
 const originalEnv = { ...env };
@@ -23,8 +26,10 @@ let app: FastifyInstance;
 let organizer: Account;
 let member: Account;
 let stranger: Account;
+let releaseReviewerDemoTestLock: (() => Promise<void>) | undefined;
 
 beforeAll(async () => {
+  releaseReviewerDemoTestLock = await acquireReviewerDemoTestLock();
   env.MCP_ENABLED = true;
   env.MCP_PUBLIC_ORIGIN = MCP_TEST_ORIGIN;
   env.FRONTEND_URL = frontend;
@@ -36,6 +41,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app?.close();
+  await releaseReviewerDemoTestLock?.();
   Object.assign(env, originalEnv);
 });
 
@@ -49,6 +55,110 @@ async function seedTrip(account: Account, overrides = {}) {
 }
 
 describe("MCP trip tools", () => {
+  it("uses the seeded demo user for ordinary MCP CRUD and app links", async () => {
+    let demoSeeded = false;
+    let createdTripId: string | undefined;
+    try {
+      await seedReviewerDemo(app.db);
+      demoSeeded = true;
+      const { token } = await issueMcpTestToken(app, REVIEWER_DEMO_USER_ID);
+
+      const listed = await callMcpTool(app, token, "list_trips");
+      const fixtureTrip = listed.json<ToolResponse<{ trips: { id: string; url: string }[] }>>().result.structuredContent.trips.find(({ id }) => id === REVIEWER_DEMO_TRIP_ID);
+      expect(fixtureTrip).toMatchObject({
+        id: REVIEWER_DEMO_TRIP_ID,
+        url: `${frontend}/trips/detail?id=${REVIEWER_DEMO_TRIP_ID}`,
+      });
+
+      const created = await callMcpTool(app, token, "create_trip", {
+        name: "Demo account MCP CRUD",
+        destination: "Portland, Maine",
+        timezone: "America/New_York",
+        startDate: "2032-08-01",
+        endDate: "2032-08-04",
+        allowMembersToAddEvents: true,
+      });
+      const trip = created.json<ToolResponse<{ trip: { id: string; url: string } }>>().result.structuredContent.trip;
+      createdTripId = trip.id;
+      expect(trip.url).toBe(`${frontend}/trips/detail?id=${trip.id}`);
+      const [storedTrip] = await app.db.select().from(trips).where(eq(trips.id, trip.id));
+      expect(storedTrip?.createdBy).toBe(REVIEWER_DEMO_USER_ID);
+
+      const eventResponse = await callMcpTool(app, token, "create_trip_event", {
+        tripId: trip.id,
+        event: {
+          name: "Demo waterfront walk",
+          eventType: "outdoors",
+          startTime: "2032-08-02T15:00:00.000Z",
+          location: "Portland Waterfront",
+        },
+      });
+      const event = eventResponse.json<ToolResponse<{ event: { id: string; createdBy: string } }>>().result.structuredContent.event;
+      expect(event.createdBy).toBe(REVIEWER_DEMO_USER_ID);
+      expect(eventResponse.json<ToolResponse>().result.isError).toBeUndefined();
+
+      const stayResponse = await callMcpTool(app, token, "create_trip_stay", {
+        tripId: trip.id,
+        stay: { name: "Demo Old Port stay", address: "Portland, ME" },
+      });
+      const stay = stayResponse.json<ToolResponse<{ stay: { id: string; createdBy: string } }>>().result.structuredContent.stay;
+      expect(stay.createdBy).toBe(REVIEWER_DEMO_USER_ID);
+      expect(stayResponse.json<ToolResponse>().result.isError).toBeUndefined();
+
+      const [member] = await app.db
+        .select({ id: members.id })
+        .from(members)
+        .where(eq(members.tripId, trip.id));
+      expect(member).toBeDefined();
+      const travelResponse = await callMcpTool(app, token, "create_trip_travel", {
+        tripId: trip.id,
+        travel: {
+          travelType: "arrival",
+          transportMode: "train",
+          departureLocation: "Boston, MA",
+          arrivalLocation: "Portland, ME",
+          arrivalTime: "2032-08-02T15:00:00.000Z",
+        },
+      });
+      expect(travelResponse.json<ToolResponse<{ travel: { tripId: string; memberId: string } }>>().result.structuredContent.travel).toMatchObject({
+        tripId: trip.id,
+        memberId: member!.id,
+      });
+
+      const placeResponse = await callMcpTool(app, token, "save_trip_place", {
+        tripId: trip.id,
+        place: { name: "Demo East End Beach", address: "Eastern Promenade, Portland, ME", placeType: "outdoors" },
+      });
+      const place = placeResponse.json<ToolResponse<{ place: { id: string; createdBy: string } }>>().result.structuredContent.place;
+      expect(place.createdBy).toBe(REVIEWER_DEMO_USER_ID);
+      const pinned = await callMcpTool(app, token, "pin_trip_place", { placeId: place.id, pinned: true });
+      expect(pinned.json<ToolResponse>().result.isError).toBeUndefined();
+      expect((await callMcpTool(app, token, "list_trip_places", { tripId: trip.id })).body).toContain(place.id);
+
+      const invitation = await callMcpTool(app, token, "preview_trip_invitation", {
+        tripId: trip.id,
+        phoneNumbers: ["+15551234567"],
+      });
+      const invitationProposal = invitation.json<ToolResponse<{ proposal: { id: string; url: string } }>>().result.structuredContent.proposal;
+      expect(invitationProposal.url).toBe(`${frontend}/mcp/approval?id=${invitationProposal.id}`);
+
+      const appSession = app.jwt.sign({ sub: REVIEWER_DEMO_USER_ID });
+      const appTrip = await app.inject({
+        method: "GET",
+        url: `/api/trips/${trip.id}`,
+        headers: { authorization: `Bearer ${appSession}` },
+      });
+      expect(appTrip.statusCode).toBe(200);
+      expect(appTrip.json()).toMatchObject({ trip: { id: trip.id }, isOrganizer: true });
+    } finally {
+      if (createdTripId) await app.db.delete(trips).where(eq(trips.id, createdTripId));
+      if (demoSeeded) {
+        await app.db.delete(trips).where(eq(trips.id, REVIEWER_DEMO_TRIP_ID));
+        await app.db.delete(users).where(eq(users.id, REVIEWER_DEMO_USER_ID));
+      }
+    }
+  });
+
   it("searches accessible trips by name or destination before paginating and keeps duplicate names distinct", async () => {
     const first = await seedTrip(organizer, { name: "100% Alps", startDate: "2031-01-01" });
     const second = await seedTrip(organizer, { name: "100% Alps", startDate: "2031-01-02" });
