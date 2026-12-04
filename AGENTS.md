@@ -216,6 +216,7 @@ Expo web / mockup `8081`, API `8000`, PostgreSQL `5433` → container `5432`, Mi
 
 ## Constraints
 
+- **GitHub CLI and PR evidence:** Check authentication from the active shell with `gh auth status` and `gh api user --jq .login`. A sandbox network failure can make auth checks misleading; verify through an approved network-enabled command before asking for reauthentication. For PR screenshots or video, use `gh pr comment <number> --attach <file>` and verify the resulting comment URL. Check `gh pr comment --help`; if the installed CLI is too old, use a current official binary from `/tmp`. Keep evidence as PR attachments rather than committing generated media, and remove local evidence copies after upload. Do not switch to browser upload when the CLI path is requested.
 - **Tailwind v4 `@theme` colors must be hex, never `hsl()`.** Tailwind v4 strips the `hsl()` wrapper, leaving raw channel values like `0 0% 100%` which are invalid CSS. Browsers fall back to `transparent` and every background goes see-through. See `apps/mobile/global.css`.
 - **Shared package imports use no file extensions**, despite the repo running NodeNext. Metro and NativeWind require extensionless imports; the resulting TS2835 warnings are cosmetic and must be ignored. Always import as `@journiful/shared/schemas`, never `'../../../shared/schemas/index.js'`.
 - **No `[id]` dynamic route segments.** The Expo export has no server components: screens read query params (`/trips/detail?id=X`) via `useLocalSearchParams()` inside a `<Suspense>` boundary.

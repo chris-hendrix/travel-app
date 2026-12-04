@@ -9,6 +9,7 @@ import { once } from "node:events";
 const apiOrigin = process.env.MCP_SMOKE_API_ORIGIN ?? "http://127.0.0.1:18000";
 const frontendOrigin = process.env.MCP_SMOKE_FRONTEND_ORIGIN ?? "http://127.0.0.1:18081";
 const fixedCode = "123456";
+const reviewerDemoPhone = "+12145550100";
 const protocolVersion = "2025-11-25";
 const oauthTimeoutMs = Number(process.env.MCP_SMOKE_OAUTH_TIMEOUT_MS ?? 60_000);
 const evidencePath = process.env.MCP_SMOKE_EVIDENCE_DIR
@@ -71,7 +72,7 @@ async function authorizeAccount(
   page: import("playwright").Page,
   displayName: string,
   onAccountCreated: (phone: string) => void,
-  options: { existingPhone?: string; captureConsent?: boolean } = {},
+  options: { existingPhone?: string; captureConsent?: boolean; demoPassword?: string } = {},
 ) {
   const metadata = await fetchJson<OAuthMetadata>(`${apiBase}/.well-known/oauth-authorization-server`);
   let finishCallback!: (error: Error | null, code?: string) => void;
@@ -160,14 +161,21 @@ async function authorizeAccount(
       page.on("response", onResponse);
       if (options.captureConsent) await page.setViewportSize({ width: 1440, height: 1000 });
       await page.goto(authorizeUrl.toString());
-      const phone = options.existingPhone ?? phoneNumber();
-      if (!options.existingPhone) onAccountCreated(phone);
-      await page.getByLabel("Phone number").fill(phone);
-      await page.getByRole("checkbox").check();
-      await page.getByRole("button", { name: "Send code" }).click();
-      await page.getByLabel("Verification code").waitFor();
-      await page.getByLabel("Verification code").fill(fixedCode);
-      await page.getByRole("button", { name: "Verify code" }).click();
+      const phone = options.demoPassword ? reviewerDemoPhone : options.existingPhone ?? phoneNumber();
+      if (!options.existingPhone && !options.demoPassword) onAccountCreated(phone);
+      if (options.demoPassword) {
+        assert.match(options.demoPassword, /^[A-Za-z0-9_-]{43}$/, "MCP_SMOKE_DEMO_PASSWORD must be a 32-byte base64url credential");
+        await captureEvidence(page, "mcp-demo-password-form.png");
+        await page.getByLabel("Demo password").fill(options.demoPassword);
+        await page.getByRole("button", { name: "Continue with demo account" }).click();
+      } else {
+        await page.getByLabel("Phone number").fill(phone);
+        await page.getByRole("checkbox").check();
+        await page.getByRole("button", { name: "Send code" }).click();
+        await page.getByLabel("Verification code").waitFor();
+        await page.getByLabel("Verification code").fill(fixedCode);
+        await page.getByRole("button", { name: "Verify code" }).click();
+      }
 
       const displayNameInput = page.locator('input[name="displayName"]');
       if (await displayNameInput.count()) {
@@ -248,29 +256,44 @@ async function approveInApp(
   proposal: Proposal,
   phone: string,
   signIn: boolean,
+  demoPassword?: string,
+  evidencePrefix?: string,
 ) {
   await page.goto(proposal.url);
   if (signIn) {
     await page.getByRole("button", { name: "Continue to sign in" }).click();
-    const phoneInput = page.getByRole("textbox", { name: "Phone number" });
-    await phoneInput.click();
-    await phoneInput.pressSequentially(phone);
-    await page.getByRole("checkbox").click();
-    await page.getByRole("button", { name: "Continue" }).click();
-    try {
-      await page.waitForURL("**/verify", { timeout: 8_000 });
-    } catch {
-      throw new Error(`Sign-in did not reach verification at ${page.url()}: ${(await page.locator("body").innerText()).slice(0, 500)}`);
+    if (demoPassword) {
+      await page.getByRole("link", { name: "Reviewer demo sign in" }).click();
+      await captureEvidence(page, "fe-demo-sign-in.png");
+      await page.getByLabel("Demo password").fill(demoPassword);
+      await page.getByRole("button", { name: "Sign in" }).click();
+    } else {
+      const phoneInput = page.getByRole("textbox", { name: "Phone number" });
+      await phoneInput.click();
+      await phoneInput.pressSequentially(phone);
+      await page.getByRole("checkbox").click();
+      await page.getByRole("button", { name: "Continue" }).click();
+      try {
+        await page.waitForURL("**/verify", { timeout: 8_000 });
+      } catch {
+        throw new Error(`Sign-in did not reach verification at ${page.url()}: ${(await page.locator("body").innerText()).slice(0, 500)}`);
+      }
+      await page.getByRole("textbox", { name: "Code" }).fill(fixedCode);
     }
-    await page.getByRole("textbox", { name: "Code" }).fill(fixedCode);
     await page.waitForURL((url) => url.pathname === "/mcp/approval" && url.searchParams.get("id") === proposal.id);
   }
   await page.getByRole("button", { name: "Approve change" }).waitFor();
+  if (evidencePrefix) {
+    await captureEvidence(page, `${evidencePrefix}-before.png`);
+  }
   const approveButton = page.getByRole("button", { name: "Approve change" });
   await approveButton.click();
   await approveButton.waitFor({ state: "hidden" });
   await page.reload();
   await page.getByRole("button", { name: "Approve change" }).waitFor({ state: "hidden" });
+  if (evidencePrefix) {
+    await captureEvidence(page, `${evidencePrefix}-after.png`);
+  }
 }
 
 async function applyAndReplay(client: ReturnType<typeof createMcpClient>, proposalId: string) {
@@ -280,7 +303,15 @@ async function applyAndReplay(client: ReturnType<typeof createMcpClient>, propos
   return first;
 }
 
-async function appTokenFor(phone: string): Promise<string> {
+async function appTokenFor(phone: string, demoPassword?: string): Promise<string> {
+  if (demoPassword) {
+    const verified = await fetchJson<{ token: string }>(`${apiBase}/api/auth/verify-code`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ phoneNumber: phone, code: demoPassword, smsConsent: false }),
+    });
+    return verified.token;
+  }
   await fetchJson(`${apiBase}/api/auth/request-code`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -314,20 +345,21 @@ async function main() {
   const video = page.video();
   const cleanupPhones: string[] = [];
   let smokeSucceeded = false;
+  const demoPassword = process.env.MCP_SMOKE_DEMO_PASSWORD;
   try {
-    console.log("Creating two local test accounts through Journiful OAuth and mock SMS…");
-    const organizerOAuthPage = await browser.newPage();
+    console.log(demoPassword
+      ? "Connecting the seeded demo organizer and creating a local traveler through mock SMS…"
+      : "Creating two local test accounts through Journiful OAuth and mock SMS…");
     const organizer = await authorizeAccount(
-      organizerOAuthPage,
+      page,
       "MCP Smoke Organizer",
       (phone) => cleanupPhones.push(phone),
-      { captureConsent: Boolean(evidencePath) },
+      { captureConsent: Boolean(evidencePath), ...(demoPassword ? { demoPassword } : {}) },
     );
-    await organizerOAuthPage.close();
     const memberOAuthPage = await browser.newPage();
     const member = await authorizeAccount(memberOAuthPage, "MCP Smoke Member", (phone) => cleanupPhones.push(phone));
     await memberOAuthPage.close();
-    console.log(`Local organizer ${organizer.phone} and traveler ${member.phone} are ready.`);
+    console.log(`Local organizer ${demoPassword ? "seeded demo account" : organizer.phone} and traveler ${member.phone} are ready.`);
     const client = createMcpClient(organizer.token);
     const memberClient = createMcpClient(member.token);
 
@@ -450,7 +482,7 @@ async function main() {
     });
     await client.call("update_trip_travel", { travelId: ownTravel.travel.id, changes: { details: "Organizer travel edited" } });
     const memberInvitation = await client.call<{ proposal: Proposal }>("preview_trip_invitation", { tripId, phoneNumbers: [member.phone] });
-    await approveInApp(page, memberInvitation.proposal, organizer.phone, true);
+    await approveInApp(page, memberInvitation.proposal, organizer.phone, true, demoPassword, "invitation-approval");
     await applyAndReplay(client, memberInvitation.proposal.id);
 
     const travelers = await client.call<{ travelers: { id: string; displayName: string }[] }>("list_trip_travelers", { tripId });
@@ -475,6 +507,7 @@ async function main() {
     await page.getByText(city.name, { exact: true }).first().waitFor();
     await page.getByText(`${eventName} edited`, { exact: true }).first().waitFor();
     await page.getByText(editedStay.stay.name, { exact: true }).first().waitFor();
+    await captureEvidence(page, "created-trip-detail.png");
     await page.goto(`${frontendBase}/trips/places?id=${encodeURIComponent(tripId)}`);
     await page.getByText(venue.name, { exact: true }).first().waitFor();
     await page.getByText("Pinned", { exact: true }).first().waitFor();
@@ -510,7 +543,7 @@ async function main() {
     await page.getByRole("button", { name: "Approve change" }).waitFor({ state: "hidden" });
 
     console.log("Capturing Profile disconnect and reconnecting the same organizer account…");
-    const organizerAppToken = await appTokenFor(organizer.phone);
+    const organizerAppToken = await appTokenFor(organizer.phone, demoPassword);
     await page.addInitScript((token: string) => localStorage.setItem("journiful.authToken", token), organizerAppToken);
     await page.goto(`${frontendBase}/profile`);
     const disconnectButton = page.getByRole("button", { name: "Disconnect MCP access" });
@@ -529,7 +562,7 @@ async function main() {
       reconnectPage,
       "MCP Smoke Organizer",
       () => {},
-      { existingPhone: organizer.phone },
+      { existingPhone: organizer.phone, ...(demoPassword ? { demoPassword } : {}) },
     );
     await reconnectPage.close();
     const reconnectedClient = createMcpClient(reconnected.token);

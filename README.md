@@ -139,6 +139,15 @@ In a third terminal, run the smoke driver:
 make test-exec CMD="cd apps/api && pnpm exec tsx scripts/mcp-form-smoke.mts"
 ```
 
+To exercise the fixed demo-password path as well, configure a valid 64-character
+SHA-256 hex `MCP_DEMO_PASSWORD_HASH` in the local API environment, then seed the
+local database once with
+`make test-exec CMD="cd apps/api && pnpm exec tsx scripts/seed-reviewer-demo.mts"`.
+Keep the plaintext 32-byte base64url password in a local secret store and pass
+it as `MCP_SMOKE_DEMO_PASSWORD` only to the smoke-driver process. The demo
+sign-in screen and MCP OAuth form stay unavailable when the hash is absent or
+malformed; this local setup does not affect production.
+
 The driver uses real Google Places calls for one destination and one venue.
 The flight lookup is also called once and reports whether the configured
 provider found a flight, returned no match, or was unavailable. Local test
@@ -147,7 +156,10 @@ accounts and trip data stay in the local database; production is never used.
 Production availability is controlled by `MCP_ENABLED`. Set the API's
 `MCP_PUBLIC_ORIGIN` to `https://api.journiful.app`; when `MCP_ENABLED=true`, any
 active account with a verified phone and complete profile can connect, except
-numbers listed in `REVIEW_PHONES`. To roll back, set `MCP_ENABLED=false` and
-redeploy the API; this disables the MCP endpoint, OAuth discovery, and browser
-approval routes while retaining the production API. See [the deployment
+numbers listed in `REVIEW_PHONES`, with the fixed reviewer demo account as the
+exception when `MCP_DEMO_PASSWORD_HASH` is configured. See [the reviewer demo
+deployment notes](DEPLOYMENT.md#reviewer-demo-account) for hash setup, seeding,
+and disable behavior. To roll back MCP access entirely, set `MCP_ENABLED=false`
+and redeploy the API; this disables the MCP endpoint, OAuth discovery, and
+browser approval routes while retaining the production API. See [the deployment
 notes](DEPLOYMENT.md#journiful-mcp) for rollout and incident steps.

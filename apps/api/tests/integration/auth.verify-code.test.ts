@@ -1,15 +1,29 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterAll, afterEach, beforeAll, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../helpers.js";
 import { db } from "@/config/database.js";
 import { users, trips, members, invitations } from "@/db/schema/index.js";
-import { eq, and } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { generateUniquePhone } from "../test-utils.js";
+import { REVIEWER_DEMO_PHONE } from "@/services/phone-auth.js";
+import { acquireReviewerDemoTestLock } from "../reviewer-demo-lock.js";
 
 describe("POST /api/auth/verify-code", () => {
   let app: FastifyInstance;
+  let releaseReviewerDemoTestLock: (() => Promise<void>) | undefined;
+
+  beforeAll(async () => {
+    releaseReviewerDemoTestLock = await acquireReviewerDemoTestLock();
+  });
+
+  afterAll(async () => {
+    await releaseReviewerDemoTestLock?.();
+  });
 
   afterEach(async () => {
+    await db.execute(
+      sql`DELETE FROM rate_limit_entries WHERE key = ${`verify:${REVIEWER_DEMO_PHONE}`}`,
+    );
     if (app) {
       await app.close();
     }
@@ -294,6 +308,36 @@ describe("POST /api/auth/verify-code", () => {
         expect(body.success).toBe(false);
         expect(body.error.code).toBe("VALIDATION_ERROR");
       }
+    });
+  });
+
+  describe("Reserved demo account", () => {
+    it("rejects SMS verification before checking the code or creating an account", async () => {
+      app = await buildApp();
+      const checkCode = vi.spyOn(app.verificationService, "checkCode");
+      const usersBefore = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.phoneNumber, REVIEWER_DEMO_PHONE));
+
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/auth/verify-code",
+        payload: {
+          phoneNumber: REVIEWER_DEMO_PHONE,
+          code: "123456",
+          smsConsent: true,
+        },
+      });
+
+      expect(response.statusCode).toBe(403);
+      expect(checkCode).not.toHaveBeenCalled();
+      expect(response.cookies).toHaveLength(0);
+      const usersAfter = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.phoneNumber, REVIEWER_DEMO_PHONE));
+      expect(usersAfter).toEqual(usersBefore);
     });
   });
 

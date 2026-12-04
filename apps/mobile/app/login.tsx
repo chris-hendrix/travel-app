@@ -140,6 +140,12 @@ export default function Login() {
         />
         <QuietAction label="Back" onPress={leave} align="center" />
       </ActionRow>
+      <Link
+        href="/demo-sign-in"
+        className="min-h-[44px] justify-center self-start px-2 py-3 font-body-bold text-sm text-ink underline"
+      >
+        Reviewer demo sign in
+      </Link>
     </Column></Screen>
   );
 }

@@ -1040,7 +1040,8 @@ test.describe("Travel Journey", () => {
         token,
         tripId,
         secondName,
-      );      // The leg to be duplicated: the organizer's own arrival.
+      );
+      // The leg to be duplicated: the organizer's own arrival.
       await seedTravelViaAPI(
         request,
         token,
@@ -1063,7 +1064,9 @@ test.describe("Travel Journey", () => {
         .filter({ hasText: ownWhere })
         .click();
       await expect(page).toHaveURL(/\/trips\/travel\/detail/);
-      await page.getByRole("button", { name: "Duplicate" }).click();
+      await page
+        .getByRole("button", { name: "Duplicate", exact: true })
+        .click();
       await expect(
         page.getByText("Duplicate travel", { exact: true }),
       ).toBeVisible({ timeout: NAVIGATION_TIMEOUT });
@@ -1113,7 +1116,12 @@ test.describe("Travel Journey", () => {
         .filter({ hasText: memberName })
         .filter({ hasText: ownWhere })
         .click();
-      await page.getByRole("button", { name: "Duplicate" }).click();
+      await expect(page).toHaveURL(/\/trips\/travel\/detail/, {
+        timeout: NAVIGATION_TIMEOUT,
+      });
+      await page
+        .getByRole("button", { name: "Duplicate", exact: true })
+        .click();
       await expect(
         page.getByText("Duplicate travel", { exact: true }),
       ).toBeVisible({ timeout: NAVIGATION_TIMEOUT });

@@ -148,6 +148,41 @@ the list can sign in as that number. Set it to an E.164 number nobody owns
 keep that number out of this repository, and unset the variable once review is
 done.
 
+#### Reviewer demo account
+
+The optional `MCP_DEMO_PASSWORD_HASH` enables password sign-in to one fixed,
+seeded demo account through both the MCP OAuth form and the Journiful app's
+reviewer sign-in screen. The same ordinary account, JWTs, and MCP grants are
+used. Demo sign-in is completely disabled when the variable is unset or is not
+a 64-character hexadecimal SHA-256 hash. The reserved demo phone cannot use
+the normal SMS flow, so it cannot be claimed through OTP signup.
+
+Generate a private 32-byte password and store only its SHA-256 hash in Railway.
+Keep the plaintext password in a password manager and share it only with the
+intended reviewer. For example, from a trusted local shell:
+
+```sh
+DEMO_PASSWORD="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+DEMO_PASSWORD_HASH="$(printf %s "$DEMO_PASSWORD" | sha256sum | cut -d' ' -f1)"
+printf %s "$DEMO_PASSWORD_HASH" | railway variable set MCP_DEMO_PASSWORD_HASH --stdin --service api --environment production
+```
+
+Do not put either value in source control, a command argument, or a PR. After
+the API deploys with the hash, seed the fixed sample account and fictional trip
+in the production database:
+
+```sh
+railway run --no-local --service api --environment production pnpm --filter @journiful/api exec tsx scripts/seed-reviewer-demo.mts
+```
+
+The seed command is idempotent and only manages its deterministic sample trip.
+To disable new demo sign-ins, delete `MCP_DEMO_PASSWORD_HASH` from the API
+service's production environment; Railway redeploys the service. Existing app
+JWTs remain valid for their normal lifetime (up to seven days), and existing
+MCP grants follow their normal expiry unless revoked through the existing
+account controls. If immediate account access removal is required, use the
+normal account suspension and MCP grant revocation controls.
+
 #### Security / Networking
 
 | Variable               | Default        | Notes                                       |
@@ -163,10 +198,10 @@ done.
 The `/mcp` Streamable HTTP endpoint and its OAuth routes are not mounted unless
 `MCP_ENABLED=true`. When enabled, any active account with a verified phone and
 complete profile can connect, including a new account created during OAuth
-sign-in. Production numbers listed in `REVIEW_PHONES` are denied MCP access;
-this is separate from the app's review sign-in bypass, which uses code `123456`
-without sending SMS. Keep that exclusion in place for MCP authentication and
-calls.
+sign-in. Production numbers listed in `REVIEW_PHONES` are denied MCP access.
+The fixed reviewer demo account is the sole exception, and only when
+`MCP_DEMO_PASSWORD_HASH` is configured; it is authenticated with the private
+demo password instead of the review SMS bypass.
 
 Configure the canonical origin and enable the feature:
 

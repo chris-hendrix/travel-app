@@ -1000,8 +1000,8 @@ function DesignSystemScreen() {
 
             <Specimen
               name="TextField"
-              contract="label · value · onChangeText · placeholder? · error? · multiline? · numberOfLines? · suffix? · keyboardType? · centered? · autoFocus? · maxLength? · autoComplete? · textContentType?"
-              note="Every dialog that collects input uses this. Errors sit under the field, never in a toast, and they are FieldError's — the alert, not ink. suffix draws a control that acts on the field inside the field's own box — the Autofill button on a flight number is one — because two separately padded controls only line up until a font metric moves; stretching them inside one box cannot drift. centered is the one-short-value shape: six digits of a code, centred and tracked, which is not a size but a shape. autoComplete and textContentType are the platform's own fill, a phone number or a code that just arrived by text, and they are worth more than any styling here because typing six digits correctly is the one thing a thumb is bad at. autoFocus is for the one field the reader came to fill in. A centred field hides the caret Android parks against the box's right edge and blinks its own in the middle instead, at Android's own 500ms, so an empty field reads as focused rather than full; the platform's caret takes over with the first digit."
+              contract="label · value · onChangeText · placeholder? · error? · multiline? · numberOfLines? · suffix? · keyboardType? · centered? · autoFocus? · maxLength? · autoComplete? · autoCapitalize? · secureTextEntry? · textContentType?"
+              note="Every dialog that collects input uses this. Errors sit under the field, never in a toast, and they are FieldError's — the alert, not ink. suffix draws a control that acts on the field inside the field's own box — the Autofill button on a flight number is one — because two separately padded controls only line up until a font metric moves; stretching them inside one box cannot drift. centered is the one-short-value shape: six digits of a code, centred and tracked, which is not a size but a shape. autoComplete and textContentType are the platform's own fill, a phone number or a code that just arrived by text, and they are worth more than any styling here because typing six digits correctly is the one thing a thumb is bad at. autoFocus is for the one field the reader came to fill in. secureTextEntry hides a password as it is typed, and autoCapitalize can be disabled for values whose case matters. A centred field hides the caret Android parks against the box's right edge and blinks its own in the middle instead, at Android's own 500ms, so an empty field reads as focused rather than full; the platform's caret takes over with the first digit."
             >
               <TextField
                 label="Display name"
@@ -1030,6 +1030,15 @@ function DesignSystemScreen() {
                     </Text>
                   </Pressable>
                 }
+              />
+              <TextField
+                label="Private password"
+                value={formName}
+                onChangeText={setFormName}
+                autoComplete="current-password"
+                textContentType="password"
+                secureTextEntry
+                autoCapitalize="none"
               />
               {/* The shape `centered` names, which the contract promised and
                   this page never showed: empty, so the caret behaviour is the
@@ -1772,6 +1781,9 @@ function DesignSystemScreen() {
           </Link>
           <Link href="/login" className="font-body-bold text-base text-ink underline">
             Sign in
+          </Link>
+          <Link href="/demo-sign-in" className="font-body-bold text-base text-ink underline">
+            Reviewer demo sign in
           </Link>
           <Text className="font-body text-base text-ink">
             The code and profile screens sit behind the sign-in and are
