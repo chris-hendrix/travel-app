@@ -8,10 +8,16 @@ import { unescapePem } from "@/config/env.js";
 
 describe("Config Flags & Improvements", () => {
   let app: FastifyInstance;
+  let previousOpenAiChallengeToken: string | undefined;
+  let capturedOpenAiChallengeToken = false;
 
   afterEach(async () => {
     if (app) {
       await app.close();
+    }
+    if (capturedOpenAiChallengeToken && app) {
+      app.config.OPENAI_APPS_CHALLENGE_TOKEN = previousOpenAiChallengeToken;
+      capturedOpenAiChallengeToken = false;
     }
   });
 
@@ -49,6 +55,41 @@ describe("Config Flags & Improvements", () => {
 
       // In test environment (NODE_ENV=test), this defaults to true (not production)
       expect(app.config.ENABLE_FIXED_VERIFICATION_CODE).toBe(true);
+    });
+  });
+
+  describe("OpenAI Apps domain challenge", () => {
+    it("serves the configured token verbatim as plain text", async () => {
+      app = await buildApp();
+      previousOpenAiChallengeToken = app.config.OPENAI_APPS_CHALLENGE_TOKEN;
+      capturedOpenAiChallengeToken = true;
+      const challenge = "openai-apps-verification-token-123";
+      app.config.OPENAI_APPS_CHALLENGE_TOKEN = challenge;
+
+      const response = await app.inject({
+        method: "GET",
+        url: "/.well-known/openai-apps-challenge",
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["content-type"]).toMatch(/^text\/plain/);
+      expect(response.body).toBe(challenge);
+      expect(response.headers["cache-control"]).toBe("no-store");
+    });
+
+    it("returns 404 when no token is configured", async () => {
+      app = await buildApp();
+      previousOpenAiChallengeToken = app.config.OPENAI_APPS_CHALLENGE_TOKEN;
+      capturedOpenAiChallengeToken = true;
+      app.config.OPENAI_APPS_CHALLENGE_TOKEN = undefined;
+
+      const response = await app.inject({
+        method: "GET",
+        url: "/.well-known/openai-apps-challenge",
+      });
+
+      expect(response.statusCode).toBe(404);
+      expect(response.body).toBe("");
     });
   });
 

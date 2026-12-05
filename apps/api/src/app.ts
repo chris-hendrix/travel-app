@@ -319,6 +319,20 @@ export async function buildApp(
   await app.register(moderationRoutes, { prefix: "/api" });
   await app.register(locationRoutes, { prefix: "/api/locations" });
 
+  // OpenAI Apps domain verification uses an exact plain-text challenge at the
+  // API origin. Keep it disabled unless the portal supplies a token.
+  app.get("/.well-known/openai-apps-challenge", async (_request, reply) => {
+    const challenge = app.config.OPENAI_APPS_CHALLENGE_TOKEN;
+    if (!challenge) {
+      return reply.status(404).send();
+    }
+
+    return reply
+      .header("Cache-Control", "no-store")
+      .type("text/plain; charset=utf-8")
+      .send(challenge);
+  });
+
   if (app.config.MCP_ENABLED) {
     await registerMcpApprovalRoutes(app);
     const oauth = registerMcpOAuth(app, mcpOAuthOptions(app.config));

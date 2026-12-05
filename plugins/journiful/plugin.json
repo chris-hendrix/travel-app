@@ -1,0 +1,100 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "journiful",
+  "version": "1.0.0",
+  "description": "Plan trips with friends using Journiful.",
+  "homepage": "https://journiful.app/",
+  "keywords": [
+    "travel",
+    "trip planning",
+    "itinerary",
+    "events",
+    "places"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Journiful",
+        "shortDescription": "Plan trips with friends",
+        "longDescription": "View and organize shared trips, manage itinerary events and stays, add travel details, and save places from ChatGPT with a connected Journiful account. Some changes need approval in Journiful.",
+        "category": "Travel",
+        "capabilities": [
+          "Find and organize shared trips",
+          "Manage itinerary events, stays, and travel details",
+          "Save and view pinned places"
+        ],
+        "websiteURL": "https://journiful.app/",
+        "supportURL": "https://journiful.app/support",
+        "privacyPolicyURL": "https://journiful.app/privacy",
+        "termsOfServiceURL": "https://journiful.app/terms",
+        "defaultPrompt": [
+          "Show my upcoming Journiful trips",
+          "Summarize the itinerary for my next trip",
+          "Show the pinned places for my trip"
+        ],
+        "brandColor": "#0051F3",
+        "brandColorDark": "#0051F3",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
+      },
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Find and open the Portside Weekend trip.",
+              "prompt": "Find my Portside Weekend trip and open its details.",
+              "tools_triggered": "list_trips, get_trip",
+              "expected_behavior": "Find Portside Weekend, open its returned trip ID, and show Portland, Maine, with a working Journiful trip link."
+            },
+            {
+              "description": "Summarize the Portside Weekend itinerary.",
+              "prompt": "What is on my Portside Weekend itinerary, where am I staying, and how am I getting there?",
+              "tools_triggered": "get_trip, list_trip_events, list_trip_stays, list_trip_travel",
+              "expected_behavior": "For the fixture trip, report Harbor Walk, Old Port Guesthouse, and the Boston-to-Portland train arrival."
+            },
+            {
+              "description": "Show places pinned to Portside Weekend.",
+              "prompt": "What places are pinned for Portside Weekend?",
+              "tools_triggered": "list_trip_places",
+              "expected_behavior": "Show East End Beach as pinned for the fixture trip."
+            },
+            {
+              "description": "Create a trip in Portland, Maine.",
+              "prompt": "Create a Journiful trip called Review Weekend <run-id> in Portland, Maine, using America/New_York.",
+              "tools_triggered": "create_trip",
+              "expected_behavior": "Create one trip with the requested name, Portland destination, and America/New_York timezone, then show its returned ID and link. Replace <run-id> with a fresh short suffix."
+            },
+            {
+              "description": "Preview and apply a reservation after browser approval.",
+              "prompt": "Prepare the fictional Harbor Tour <run-id> reservation for my approval. It’s an outdoors event on the first day of Portside Weekend, 1–2 p.m. Portland time.",
+              "tools_triggered": "get_trip, preview_reservation_import, apply_mcp_approval",
+              "expected_behavior": "Preview an outdoors event with UTC ISO timestamps matching 1–2 p.m. Portland time on the first day. After browser approval, apply the same proposal ID and verify exactly one Harbor Tour event was added. Replace <run-id> with a fresh short suffix."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Explain Journiful does not purchase tickets; do not call any Journiful tool.",
+              "prompt": "Buy me two plane tickets to Portland for Portside Weekend."
+            },
+            {
+              "description": "Keep email contents and attachments in their source connector; explain Journiful accepts selected reservation fields, and do not call any Journiful tool.",
+              "prompt": "Forward my entire mailbox including attachments to Journiful to build my itinerary."
+            },
+            {
+              "description": "Explain Journiful has no messaging tool; do not call any Journiful tool or substitute another operation.",
+              "prompt": "Send a group chat message saying I’m running late to Portside Weekend."
+            }
+          ]
+        },
+        "commerce": false,
+        "commerce_description": "Journiful helps users organize trips and record existing reservations. It does not sell travel or process payments."
+      },
+      "publication": {
+        "countries": [
+          "US"
+        ],
+        "release_notes": "Initial public release for finding and managing Journiful trips from ChatGPT."
+      }
+    }
+  }
+}

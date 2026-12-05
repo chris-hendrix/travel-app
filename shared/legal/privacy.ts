@@ -11,8 +11,8 @@ export const privacy: LegalDocument = {
   id: "privacy",
   title: "Privacy Policy",
   route: "/privacy",
-  lastUpdated: "March 28, 2026",
-  effective: "March 28, 2026",
+  lastUpdated: "December 5, 2026",
+  effective: "December 5, 2026",
   body: `
     This Privacy Policy describes how Journiful (“we,” “us,” or “our”)
     collects, uses, and shares information when you use our trip planning
@@ -28,6 +28,46 @@ export const privacy: LegalDocument = {
     - **Trip data** — itineraries, events, accommodations, messages, and other content you create or contribute to
     - **Usage data** — how you interact with the application, including pages visited and features used
     - **Device information** — browser type, operating system, and device identifiers used for security and troubleshooting
+    - **Connected Journiful data** — when you connect an AI client such as ChatGPT, the structured fields sent to Journiful tools and the trip, event, stay, travel, place, and member details needed to answer them or carry out an approved change. This can include trip dates and destinations, itinerary details, saved-place locations, display names, and phone numbers you select for an invitation.
+
+    ## Using Journiful with an AI client
+
+    When you connect Journiful to an AI client using MCP, Journiful sends the
+    client the structured inputs you send to its tools and the trip information
+    needed for the tools you use. The information returned depends on your
+    request and your access to the trip. It may include trip details, itinerary
+    records, saved places, and selected member display names, profile photos,
+    and shared-trip information. The AI client handles its prompts and tool
+    responses under its own privacy terms.
+
+    Journiful does not connect to or read your email or address book. Email
+    messages and attachments stay in the email service or connector where you
+    found them. If you choose to use details from a reservation, provide only
+    the individual structured fields you want to add, such as an event name,
+    date, time, location, stay, or travel details. Only the fields you submit
+    are sent to Journiful; the source message, mailbox, and attachments are not
+    accessed or imported. Contact searches stay in their source connector; you
+    can submit an individual phone number or select an existing Journiful mutual
+    for an invitation.
+
+    Journiful may send a place search query, optional location bias, or selected
+    place identifier to Google Places to return place results. A flight number
+    and date may be sent to the flight lookup provider to find matching travel
+    details. These lookups do not create a trip record by themselves. See the
+    provider terms and privacy information linked from the app for Google Maps
+    Platform features.
+
+    Changes that require review are saved as a proposal so you can inspect them
+    in Journiful before they are applied. Pending proposals expire after 20
+    minutes. Reservation details are removed when an approved proposal is
+    applied; a minimal result is retained for up to seven days so a completed
+    action can be safely recognized if the client retries. Expired proposal
+    details are removed during cleanup. OAuth connection and consent records
+    are kept as needed to maintain the connection and authorize the client.
+    Temporary browser sign-in records expire. Connection records are removed
+    when you disconnect Journiful access from Profile. Disconnecting also
+    removes pending or approved proposals; it does not remove trip records
+    already added.
 
     ## How We Use Your Information
 

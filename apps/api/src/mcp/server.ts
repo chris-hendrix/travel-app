@@ -102,7 +102,7 @@ export async function registerMcpServer(
         }
 
         const server = new McpServer({ name: "Journiful", version: "1.0.0" }, {
-          instructions: "Use Journiful to view and manage your trips. Supply individual reservation details or selected phone numbers only. Keep email messages, attachments, and address books in their source connector. Follow a Journiful approval link when a tool requires browser review.",
+          instructions: "Use the connected Journiful account to view and manage its trips. Use individual reservation fields selected by the user; keep email messages, attachments, and provider credentials in their source connector. Search contacts only in the user's connected contact source and pass only explicitly selected phone numbers, or select Journiful mutuals. Do not send messages or purchase travel. Invitation and cancellation proposals require browser approval in Journiful before apply_mcp_approval can carry them out. Reuse returned trip and record IDs for follow-up tools and open Journiful links when a user needs to review or approve a change.",
           maxToolInputElements: 512,
         });
         const registry = new McpToolRegistry(server, request, {

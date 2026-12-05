@@ -2,6 +2,8 @@ import { createTripSchema, updateTripSchema, cursorPaginationSchema } from "@jou
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { McpToolError, type McpToolRegistry } from "./tool-registry.js";
+import type { Trip } from "@/db/schema/index.js";
+import type { TripDetailResult } from "@/services/trip.service.js";
 
 const tripIdSchema = z.string().uuid();
 const listSchema = cursorPaginationSchema.extend({ query: z.string().trim().max(100).optional() }).strict();
@@ -31,12 +33,37 @@ const annotations = {
   openWorldHint: false,
 } as const;
 const writeAnnotations = { ...annotations, readOnlyHint: false, idempotentHint: false };
+const updateAnnotations = { ...writeAnnotations, destructiveHint: true, idempotentHint: true };
 
 function tripUrl(app: FastifyInstance, tripId: string) {
   const origin = app.config.FRONTEND_URL.split(",")[0]?.trim() || "https://journiful.app";
   const url = new URL("/trips/detail", origin);
   url.searchParams.set("id", tripId);
   return url.toString();
+}
+
+function publicTripFields(trip: Trip | TripDetailResult) {
+  return {
+    id: trip.id,
+    name: trip.name,
+    destination: trip.destination,
+    destinationLat: trip.destinationLat,
+    destinationLon: trip.destinationLon,
+    placeProvider: trip.placeProvider,
+    placeId: trip.placeId,
+    placeName: trip.placeName,
+    placeAddress: trip.placeAddress,
+    startDate: trip.startDate,
+    endDate: trip.endDate,
+    preferredTimezone: trip.preferredTimezone,
+    description: trip.description,
+    coverImageUrl: trip.coverImageUrl,
+    ...("allowMembersToAddEvents" in trip ? { allowMembersToAddEvents: trip.allowMembersToAddEvents } : {}),
+    ...("showAllMembers" in trip ? { showAllMembers: trip.showAllMembers } : {}),
+    themeId: trip.themeId,
+    themeFont: trip.themeFont,
+    ...("place" in trip ? { place: trip.place } : {}),
+  };
 }
 
 export function registerTripTools(registry: McpToolRegistry): void {
@@ -48,8 +75,11 @@ export function registerTripTools(registry: McpToolRegistry): void {
     scope: "journiful:read",
   }, async ({ query, cursor, limit }, { app, userId }) => {
     const result = await app.tripService.getUserTrips(userId, cursor, limit, query);
-    let data = result.data;
-    const trips = data.map((trip) => ({ ...trip, url: tripUrl(app, trip.id) }));
+    const trips = result.data.map(({ organizerInfo, ...trip }) => ({
+      ...trip,
+      organizerInfo: organizerInfo.map(({ displayName }) => ({ displayName })),
+      url: tripUrl(app, trip.id),
+    }));
     return {
       summary: trips.length ? trips.map((trip) => `${trip.name} in ${trip.destination}: ${tripUrl(app, trip.id)}`).join("\n") : "No matching trips.",
       data: { trips, total: result.meta.total, limit: result.meta.limit, hasMore: result.meta.hasMore, nextCursor: result.meta.nextCursor },
@@ -65,10 +95,10 @@ export function registerTripTools(registry: McpToolRegistry): void {
   }, async ({ tripId }, { app, userId }) => {
     const result = await app.tripService.getTripById(tripId, userId);
     if (!result) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
-    const { isPreview, userRsvpStatus, isOrganizer, ...trip } = result;
+    const { isPreview, userRsvpStatus, isOrganizer, organizers } = result;
     return {
-      summary: `${trip.name} in ${trip.destination}: ${tripUrl(app, trip.id)}`,
-      data: { trip: { ...trip, organizers: trip.organizers?.map(({ id, displayName, profilePhotoUrl, timezone }) => ({ id, displayName, profilePhotoUrl, timezone })), url: tripUrl(app, trip.id) }, isPreview, userRsvpStatus, isOrganizer },
+      summary: `${result.name} in ${result.destination}: ${tripUrl(app, result.id)}`,
+      data: { trip: { ...publicTripFields(result), organizers: organizers.map(({ displayName }) => ({ displayName })), url: tripUrl(app, result.id) }, isPreview, userRsvpStatus, isOrganizer },
     };
   });
 
@@ -81,20 +111,20 @@ export function registerTripTools(registry: McpToolRegistry): void {
   }, async (input, { app, userId }) => {
     const trip = await app.tripService.createTrip(userId, input);
     const url = tripUrl(app, trip.id);
-    return { summary: `Created ${trip.name} in ${trip.destination}: ${url}`, data: { trip: { ...trip, url } } };
+    return { summary: `Created ${trip.name} in ${trip.destination}: ${url}`, data: { trip: { ...publicTripFields(trip), url } } };
   });
 
   registry.register("update_trip", {
     title: "Update a Journiful trip",
-    description: "Update fields on a trip you organize. Only supplied fields are changed.",
+    description: "Update fields on a trip you organize. Only supplied fields are changed, and each supplied field replaces its current value.",
     inputSchema: updateInputSchema,
-    annotations: writeAnnotations,
+    annotations: updateAnnotations,
     scope: "journiful:write",
   }, async ({ tripId, ...changes }, { app, userId }) => {
     const visibleTrip = await app.tripService.getTripById(tripId, userId);
     if (!visibleTrip) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
     const trip = await app.tripService.updateTrip(tripId, userId, changes);
     const url = tripUrl(app, trip.id);
-    return { summary: `Updated ${trip.name}: ${url}`, data: { trip: { ...trip, url } } };
+    return { summary: `Updated ${trip.name}: ${url}`, data: { trip: { ...publicTripFields(trip), url } } };
   });
 }

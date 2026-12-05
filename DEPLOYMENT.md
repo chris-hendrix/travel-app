@@ -151,11 +151,14 @@ done.
 #### Reviewer demo account
 
 The optional `MCP_DEMO_PASSWORD_HASH` enables password sign-in to one fixed,
-seeded demo account through both the MCP OAuth form and the Journiful app's
-reviewer sign-in screen. The same ordinary account, JWTs, and MCP grants are
-used. Demo sign-in is completely disabled when the variable is unset or is not
-a 64-character hexadecimal SHA-256 hash. The reserved demo phone cannot use
-the normal SMS flow, so it cannot be claimed through OTP signup.
+seeded demo account through the ordinary phone-first sign-in flow in the MCP
+OAuth form and Journiful app. Entering the reserved number selects the password
+field on the existing verification screen; ordinary numbers continue to use
+SMS consent, code entry, and resend. The demo path sends no SMS and records no
+SMS consent. The same ordinary account, JWTs, and MCP grants are used. Demo
+sign-in is completely disabled when the variable is unset or is not a
+64-character hexadecimal SHA-256 hash. The reserved demo phone cannot use the
+normal SMS flow, so it cannot be claimed through OTP signup.
 
 Generate a private 32-byte password and store only its SHA-256 hash in Railway.
 Keep the plaintext password in a password manager and share it only with the
@@ -216,6 +219,54 @@ readiness, OAuth discovery and issuer, trusted proxy forwarding, and controlled
 account flows for sign-in/signup, consent, a scoped tool call, and Profile
 disconnect; confirm an existing connection still works. Monitor signup,
 429 responses, invitation jobs, Twilio sends, and API errors during the smoke.
+
+#### OpenAI Apps domain verification
+
+`OPENAI_APPS_CHALLENGE_TOKEN` is optional and should remain unset until an
+OpenAI Apps draft provides the domain-verification token. Set that exact value
+on the Railway API service in the production environment, then deploy the API.
+To avoid placing the token in a command argument or shell history, read it into
+a temporary shell variable and pipe it to the CLI:
+
+```sh
+read -r -s -p 'OpenAI Apps challenge token: ' OPENAI_APPS_CHALLENGE_TOKEN
+printf '\n'
+printf '%s' "$OPENAI_APPS_CHALLENGE_TOKEN" | railway variable set OPENAI_APPS_CHALLENGE_TOKEN --stdin --service api --environment production
+unset OPENAI_APPS_CHALLENGE_TOKEN
+```
+
+The API serves it byte-for-byte as `text/plain` from:
+
+```text
+https://api.journiful.app/.well-known/openai-apps-challenge
+```
+
+Use the API hostname for verification when the portal accepts it. Do not put
+the token in source control, the plugin ZIP, PR text, or application logs. After
+the deploy succeeds, verify the endpoint returns status 200, a `text/plain`
+content type, and the exact portal token; when the variable is unset, the route
+returns 404. Only then request domain verification in the portal. If the portal
+requires the apex hostname instead, add and review a text/plain fallback in
+`apps/mobile/scripts/serve-static.mjs`, then redeploy the web service. Do not
+place a bare extensionless token file under the static export, because the
+static server would return the wrong media type.
+
+After verification is complete, remove the token from Railway and redeploy if
+the portal no longer needs the endpoint. If the saved draft must be verified
+again later, set the newly issued token and repeat this sequence.
+
+#### Package updates after a saved draft
+
+Changes to `plugins/journiful/plugin.json`, `mcp.json`, or package assets require
+building and uploading a replacement ZIP. A reupload replaces the full bundle
+and resets portal attestations, so inspect the saved metadata and complete the
+attestations again before submission. Changes to deployed MCP tool behavior or
+annotations require deploying the API and rescanning the saved package; they do
+not require a ZIP reupload unless package files also changed. If a change affects
+both the package and server, do both and verify the portal's saved version and
+tool scan afterward. Keep the local smoke and PR screenshots as development
+evidence; they do not substitute for the production walkthrough required by
+the portal.
 
 Current abuse limits, enforced by shared database counters where noted:
 
