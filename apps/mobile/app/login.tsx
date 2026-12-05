@@ -51,16 +51,20 @@ export default function Login() {
 
   async function send() {
     setSubmitted(true);
-    if (!e164 || !consent) return;
+    if (!e164) return;
 
     setBusy(true);
     setFailure(null);
     try {
-      await requestCode(e164);
-      router.push("/verify");
+      const result = await requestCode(e164, consent);
+      if (result.nextStep === "sms_consent") {
+        setFailure("Check the box above to agree to text messages before we send a code.");
+      } else {
+        router.push("/verify");
+      }
     } catch (caught) {
       setFailure(
-        caught instanceof Error ? caught.message : "Could not send the code.",
+        caught instanceof Error ? caught.message : "Could not continue.",
       );
     } finally {
       setBusy(false);
@@ -81,8 +85,7 @@ export default function Login() {
           Get started
         </Text>
         <Text className="font-body text-base leading-snug text-ink">
-          Enter your phone number to sign in or create an account. We send a
-          code by text, so there is no password to remember.
+          Enter your phone number to sign in or create an account.
         </Text>
       </View>
 
@@ -134,18 +137,12 @@ export default function Login() {
 
       <ActionRow>
         <Button
-          title={busy ? "Sending" : "Continue"}
-          disabled={!e164 || !consent || busy}
+          title={busy ? "Continuing" : "Continue"}
+          disabled={!e164 || busy}
           onPress={send}
         />
         <QuietAction label="Back" onPress={leave} align="center" />
       </ActionRow>
-      <Link
-        href="/demo-sign-in"
-        className="min-h-[44px] justify-center self-start px-2 py-3 font-body-bold text-sm text-ink underline"
-      >
-        Reviewer demo sign in
-      </Link>
     </Column></Screen>
   );
 }

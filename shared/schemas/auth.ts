@@ -17,9 +17,15 @@ export const requestCodeSchema = z.object({
     .max(20, {
       error: "Phone number must not exceed 20 characters",
     }),
-  smsConsent: z.boolean().refine((v) => v === true, {
-    error: "SMS consent is required",
-  }),
+  // Older clients must still present SMS consent. The current app opts in to
+  // next-step negotiation so it can ask for consent after the server has
+  // identified the phone number, and route the reserved reviewer account to
+  // its password step without sending an SMS.
+  smsConsent: z.boolean(),
+  includeNextStep: z.literal(true).optional(),
+}).refine((input) => input.smsConsent || input.includeNextStep === true, {
+  error: "SMS consent is required",
+  path: ["smsConsent"],
 });
 
 const authPhoneNumber = z
@@ -87,6 +93,17 @@ export const userResponseSchema = z.object({
 export const requestCodeResponseSchema = z.object({
   success: z.literal(true),
   message: z.string(),
+  nextStep: z.enum(["sms_consent", "sms_code", "demo_password"]).optional(),
+});
+
+export const requestCodeErrorResponseSchema = z.object({
+  success: z.literal(false),
+  error: z.object({
+    code: z.string(),
+    message: z.string(),
+    details: z.array(z.unknown()).optional(),
+  }).passthrough(),
+  requestId: z.string().optional(),
 });
 
 export const verifyCodeResponseSchema = z.object({

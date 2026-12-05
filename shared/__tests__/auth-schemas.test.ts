@@ -101,6 +101,15 @@ describe("requestCodeSchema", () => {
     });
     expect(result.success).toBe(false);
   });
+
+  it("should accept false consent only when the caller opts into next-step negotiation", () => {
+    const result = requestCodeSchema.safeParse({
+      phoneNumber: "+14155552671",
+      smsConsent: false,
+      includeNextStep: true,
+    });
+    expect(result.success).toBe(true);
+  });
 });
 
 describe("verifyCodeSchema", () => {

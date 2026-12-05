@@ -1782,17 +1782,16 @@ function DesignSystemScreen() {
           <Link href="/login" className="font-body-bold text-base text-ink underline">
             Sign in
           </Link>
-          <Link href="/demo-sign-in" className="font-body-bold text-base text-ink underline">
-            Reviewer demo sign in
-          </Link>
           <Text className="font-body text-base text-ink">
             The code and profile screens sit behind the sign-in and are
             deliberately not linked from here: each redirects back to it
-            without a number or a session between them. The mock takes any
-            valid number with the code 123456, and decides whether the
-            profile screen is needed from whether it knows the number.
-            Nothing else in the app runs those steps: an invitation hands a
-            friend to this sign-in rather than repeating it.
+            without a number or a session between them. The sign-in server
+            selects the SMS code or reserved reviewer password state after
+            phone entry. The mock takes any valid number with the code
+            123456, and decides whether the profile screen is needed from
+            whether it knows the number. Nothing else in the app runs those
+            steps: an invitation hands a friend to this sign-in rather than
+            repeating it.
           </Text>
         </Section>
 

@@ -11,6 +11,7 @@ import {
   verifyCodeSchema,
   completeProfileSchema,
   requestCodeResponseSchema,
+  requestCodeErrorResponseSchema,
   verifyCodeResponseSchema,
   completeProfileResponseSchema,
   getMeResponseSchema,
@@ -45,7 +46,10 @@ export async function authRoutes(fastify: FastifyInstance) {
     {
       schema: {
         body: requestCodeSchema,
-        response: { 200: requestCodeResponseSchema },
+        response: {
+          200: requestCodeResponseSchema,
+          400: requestCodeErrorResponseSchema,
+        },
       },
       config: { rateLimit: smsRateLimitConfig },
     },

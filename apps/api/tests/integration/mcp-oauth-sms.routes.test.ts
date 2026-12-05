@@ -108,7 +108,7 @@ describe("Journiful MCP SMS account linking", () => {
     const interaction = String(entry.headers.location);
     const page = await request("GET", interaction);
     expect(page.statusCode).toBe(200);
-    expect(page.body).toContain("Send code");
+    expect(page.body).toContain("Continue");
     const csrf = /name="csrf" value="([^"]+)"/.exec(page.body)?.[1];
     expect(csrf).toBeTruthy();
     return { interaction, csrf: csrf!, verifier };
@@ -212,11 +212,17 @@ describe("Journiful MCP SMS account linking", () => {
     const reviewPhones = app.config.REVIEW_PHONES;
     app.config.REVIEW_PHONES = [...reviewPhones, REVIEWER_DEMO_PHONE];
     const { interaction, csrf, verifier } = await start();
-    expect((await request("GET", interaction)).body).toContain('name="password"');
+    expect((await request("GET", interaction)).body).toContain('name="phoneNumber"');
 
-    const password = await request("POST", `${interaction}/demo`, {
+    const phone = await request("POST", `${interaction}/sms`, {
       csrf,
       phoneNumber: REVIEWER_DEMO_PHONE,
+    });
+    expect(phone.statusCode).toBe(303);
+    expect((await request("GET", interaction)).body).toContain('name="password"');
+
+    const password = await request("POST", `${interaction}/verify`, {
+      csrf,
       password: demoPassword,
     });
     expect(password.statusCode).toBe(303);
@@ -253,9 +259,13 @@ describe("Journiful MCP SMS account linking", () => {
       .where(eq(users.phoneNumber, REVIEWER_DEMO_PHONE));
     const { interaction, csrf } = await start();
 
-    const wrongPassword = await request("POST", `${interaction}/demo`, {
+    const phone = await request("POST", `${interaction}/sms`, {
       csrf,
       phoneNumber: REVIEWER_DEMO_PHONE,
+    });
+    expect(phone.statusCode).toBe(303);
+    const wrongPassword = await request("POST", `${interaction}/verify`, {
+      csrf,
       password: "wrong-password",
     });
     expect(wrongPassword.statusCode).toBe(403);
@@ -264,9 +274,8 @@ describe("Journiful MCP SMS account linking", () => {
     expect(checkCode).not.toHaveBeenCalled();
 
     app.config.MCP_DEMO_PASSWORD_HASH = undefined;
-    const disabled = await request("POST", `${interaction}/demo`, {
+    const disabled = await request("POST", `${interaction}/verify`, {
       csrf,
-      phoneNumber: REVIEWER_DEMO_PHONE,
       password: demoPassword,
     });
     expect(disabled.statusCode).toBe(403);
@@ -279,7 +288,7 @@ describe("Journiful MCP SMS account linking", () => {
     expect(checkCode).not.toHaveBeenCalled();
   });
 
-  it("blocks the reserved demo phone from the MCP SMS and code paths", async () => {
+  it("keeps a pending reviewer phone out of the SMS and six-digit-code paths", async () => {
     const [existing] = await app.db
       .select()
       .from(users)
@@ -289,16 +298,19 @@ describe("Journiful MCP SMS account linking", () => {
     const sms = await request("POST", `${interaction}/sms`, {
       csrf,
       phoneNumber: REVIEWER_DEMO_PHONE,
-      smsConsent: "on",
     });
-    expect(sms.statusCode).toBe(403);
+    expect(sms.statusCode).toBe(303);
+    expect((await request("GET", interaction)).body).toContain('name="password"');
     expect(app.verificationService.sendCode).not.toHaveBeenCalled();
 
     const uid = decodeURIComponent(interaction.split("/").at(-1)!);
-    await app.db
-      .update(mcpOAuthBrowserStates)
-      .set({ phoneNumber: REVIEWER_DEMO_PHONE })
+    const [pending] = await app.db
+      .select()
+      .from(mcpOAuthBrowserStates)
       .where(eq(mcpOAuthBrowserStates.uid, uid));
+    expect(pending?.phoneNumber).toBe(REVIEWER_DEMO_PHONE);
+    const resend = await request("POST", `${interaction}/sms`, { csrf });
+    expect(resend.statusCode).toBe(303);
     const verify = await request("POST", `${interaction}/verify`, {
       csrf,
       code: smsCode,
@@ -319,6 +331,13 @@ describe("Journiful MCP SMS account linking", () => {
       displayName: "Existing Traveler",
     });
     const { interaction, csrf, verifier } = await start();
+    const noConsent = await request("POST", `${interaction}/sms`, {
+      csrf,
+      phoneNumber,
+    });
+    expect(noConsent.statusCode).toBe(400);
+    expect(noConsent.body).toContain("Select SMS consent");
+    expect(app.verificationService.sendCode).not.toHaveBeenCalled();
     expect(
       (
         await request("POST", `${interaction}/sms`, {
