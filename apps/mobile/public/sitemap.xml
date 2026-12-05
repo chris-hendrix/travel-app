@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Only the four public indexable pages: / (canonical), /terms, /privacy, /sms-terms. Everything else is app screens (noindex) or needs query params (/demo renders nothing bare). The lastmod dates are fixed literals that nothing regenerates: whoever edits one of these documents updates them by hand. -->
+<!-- Only the five public indexable pages: / (canonical), /terms, /privacy, /sms-terms, /support. Everything else is app screens (noindex) or needs query params (/demo renders nothing bare). The lastmod dates are fixed literals that nothing regenerates: whoever edits one of these documents updates them by hand. -->
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://journiful.app/</loc>
@@ -16,5 +16,9 @@
   <url>
     <loc>https://journiful.app/sms-terms</loc>
     <lastmod>2026-10-09</lastmod>
+  </url>
+  <url>
+    <loc>https://journiful.app/support</loc>
+    <lastmod>2026-12-05</lastmod>
   </url>
 </urlset>
