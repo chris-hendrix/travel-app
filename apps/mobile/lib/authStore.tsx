@@ -15,10 +15,10 @@ import {
   meBodyOptions,
   requestCode as requestAuthCode,
   verifyCode as verifyAuthCode,
-  demoSignIn as demoSignInApi,
   completeProfile as completeAuthProfile,
   signOutServer,
 } from "@/lib/queries/auth";
+import type { RequestCodeResponse } from "@/lib/queries/auth";
 import { tripsListOptions } from "@/lib/queries/trips";
 import type { Profile } from "@/lib/profile";
 import { DEMO_AUTH_USER } from "@/lib/demo";
@@ -343,9 +343,11 @@ type AuthValue = {
   /** The number between the two screens: a code has been asked for and
    *  not yet verified. The verify screen is the only thing that reads it. */
   pendingPhone: string | null;
-  requestCode: (phoneNumber: string) => Promise<void>;
+  pendingVerificationMode: "sms_code" | "demo_password" | null;
+  requestCode: (phoneNumber: string, smsConsent: boolean) => Promise<RequestCodeResponse>;
+  resendCode: (phoneNumber: string) => Promise<RequestCodeResponse>;
+  clearPendingVerification: () => void;
   verifyCode: (code: string) => Promise<{ requiresProfile: boolean }>;
-  demoSignIn: (password: string) => Promise<{ requiresProfile: boolean }>;
   completeProfile: (displayName: string) => Promise<void>;
   signOut: () => Promise<void>;
   /**
@@ -380,6 +382,7 @@ export function AuthProvider({
   const [isAdmin, setIsAdmin] = useState(false);
   const [impersonating, setImpersonating] = useState<Impersonating>(null);
   const [pendingPhone, setPendingPhone] = useState<string | null>(null);
+  const [pendingVerificationMode, setPendingVerificationMode] = useState<"sms_code" | "demo_password" | null>(null);
 
   // `AuthProvider` renders beneath the `QueryClientProvider` in
   // `app/_layout.tsx`, so the client comes from the hook — never from a
@@ -448,11 +451,35 @@ export function AuthProvider({
     };
   }, []);
 
-  const requestCode = useCallback(async (phoneNumber: string) => {
-    // Real endpoint now: client-side validation lives in lib/phone.ts
-    // (via lib/queries/auth), so a bad number throws before any fetch.
-    await requestAuthCode({ phoneNumber, smsConsent: true });
-    setPendingPhone(phoneNumber);
+  const requestCode = useCallback(async (phoneNumber: string, smsConsent: boolean) => {
+    // A new phone attempt replaces any previous verification state. The
+    // server selects the next screen; a reserved reviewer number can
+    // proceed without SMS consent, while ordinary numbers cannot.
+    setPendingPhone(null);
+    setPendingVerificationMode(null);
+    const result = await requestAuthCode({
+      phoneNumber,
+      smsConsent,
+      includeNextStep: true,
+    });
+    if (result.nextStep !== "sms_consent") {
+      setPendingPhone(phoneNumber);
+      // Missing `nextStep` is the legacy SMS response and remains safe
+      // for a staggered API deploy.
+      setPendingVerificationMode(result.nextStep ?? "sms_code");
+    }
+    return result;
+  }, []);
+
+  const resendCode = useCallback(
+    (phoneNumber: string) =>
+      requestAuthCode({ phoneNumber, smsConsent: true }),
+    [],
+  );
+
+  const clearPendingVerification = useCallback(() => {
+    setPendingPhone(null);
+    setPendingVerificationMode(null);
   }, []);
 
   // Adopt the identity the token actually names. A sign-in step cannot
@@ -487,16 +514,18 @@ export function AuthProvider({
   const verifyCode = useCallback(
     async (code: string) => {
       if (!pendingPhone) throw new Error("Ask for a code first.");
+      if (!pendingVerificationMode) throw new Error("Ask for a code first.");
       // The real endpoint: `verifyCode` persists the bearer token via
       // `setToken` and returns the server's `requiresProfile` flag, which
       // decides the next route (see `destinationForRequiresProfile`).
       // No magic-number equality here — a wrong code surfaces as the
       // API's error, mapped to field copy by the caller.
-      const { user: apiUser, requiresProfile } = await verifyAuthCode({
-        phoneNumber: pendingPhone,
-        code,
-        smsConsent: true,
-      });
+      const verificationInput =
+        pendingVerificationMode === "sms_code"
+          ? { phoneNumber: pendingPhone, code, smsConsent: true as const }
+          : { phoneNumber: pendingPhone, code, smsConsent: false as const };
+      const { user: apiUser, requiresProfile } = await verifyAuthCode(verificationInput);
+      clearPendingVerification();
       setUser({
         id: apiUser.id,
         phoneNumber: apiUser.phoneNumber,
@@ -518,26 +547,8 @@ export function AuthProvider({
 
       return { requiresProfile };
     },
-    [pendingPhone, queryClient, adoptIdentity],
+    [pendingPhone, pendingVerificationMode, queryClient, adoptIdentity, clearPendingVerification],
   );
-
-  const demoSignIn = useCallback(async (password: string) => {
-    const { user: apiUser, requiresProfile } = await demoSignInApi(password);
-    setPendingPhone(null);
-    setUser({
-      id: apiUser.id,
-      phoneNumber: apiUser.phoneNumber,
-      displayName: apiUser.displayName ?? "",
-      profileComplete: !requiresProfile,
-    });
-    setIsAdmin(false);
-    setImpersonating(null);
-    setStatus("signed-in");
-    setSignedIn(true);
-    resetCacheForNewSession(queryClient);
-    await adoptIdentity();
-    return { requiresProfile };
-  }, [queryClient, adoptIdentity]);
 
   const completeProfile = useCallback(async (displayName: string) => {
     // The real endpoint: POSTs `/auth/complete-profile`, persists the
@@ -568,6 +579,7 @@ export function AuthProvider({
     setIsAdmin(false);
     setImpersonating(null);
     setPendingPhone(null);
+    setPendingVerificationMode(null);
     setStatus("signed-out");
     setSignedIn(false);
   }, []);
@@ -644,9 +656,11 @@ export function AuthProvider({
       isAdmin,
       impersonating,
       pendingPhone,
+      pendingVerificationMode,
       requestCode,
+      resendCode,
+      clearPendingVerification,
       verifyCode,
-      demoSignIn,
       completeProfile,
       signOut,
       deleteAccount,
@@ -658,9 +672,11 @@ export function AuthProvider({
       isAdmin,
       impersonating,
       pendingPhone,
+      pendingVerificationMode,
       requestCode,
+      resendCode,
+      clearPendingVerification,
       verifyCode,
-      demoSignIn,
       completeProfile,
       signOut,
       deleteAccount,

@@ -31,26 +31,33 @@ const RESEND_COOLDOWN = 30;
  */
 export default function Verify() {
   const router = useRouter();
-  const { pendingPhone, requestCode, verifyCode, user } = useAuth();
+  const {
+    pendingPhone,
+    pendingVerificationMode,
+    resendCode,
+    clearPendingVerification,
+    verifyCode,
+    user,
+  } = useAuth();
+  const demoPasswordMode = pendingVerificationMode === "demo_password";
   // The demo fixture is viewer identity, not a session: on this screen
   // it reads as nobody signed in, so the stranger's page renders rather
   // than a bounce to `/trips` with no session.
   const sessionUser = isDemoIdentity(user) ? null : user;
 
-  const [code, setCode] = useState("");
+  const [credential, setCredential] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [cooldown, setCooldown] = useState(0);
 
-  // A code screen with no number behind it is a dead end: a reload, or a
-  // deep link, arrives here with nothing to verify. And a reader who is
-  // already through belongs past this screen, not on it. A signed-out
-  // reader lands on the landing, which explains the product, rather
-  // than on a form.
+  // Verification state is transient by design. A reload or a deep link
+  // without a pending phone returns to the normal phone entry flow.
   useEffect(() => {
-    if (!sessionUser && !pendingPhone) router.replace("/");
-  }, [pendingPhone, router, sessionUser]);
+    if (!sessionUser && (!pendingPhone || !pendingVerificationMode)) {
+      router.replace("/login");
+    }
+  }, [pendingPhone, pendingVerificationMode, router, sessionUser]);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -69,11 +76,8 @@ export default function Verify() {
         const destination = destinationForRequiresProfile(requiresProfile);
         router.replace(afterSignInDestination(destination));
       } catch (caught) {
-        // Surfacing decision (consistent with Tasks 1-5): `verifyCode`
-        // in `lib/queries/auth.ts` throws the raw `ApiError`; the screen
-        // maps it here with `toErrorCopy`, so the failure reads at the
-        // code field that caused it (the lab's Feedback rule), including
-        // the banned/locked copies from Task 6.
+        // `verifyCode` throws the raw `ApiError`; map it here so failure
+        // is shown alongside the credential field that caused it.
         const copy = toErrorCopy(caught);
         if (copy.offline) {
           setFailure("You're offline. Check your connection and try again.");
@@ -85,7 +89,7 @@ export default function Verify() {
                 : "Verification failed."),
           );
         }
-        setCode("");
+        setCredential("");
       } finally {
         setBusy(false);
       }
@@ -94,20 +98,22 @@ export default function Verify() {
   );
 
   function change(next: string) {
-    const digits = next.replace(/\D/g, "").slice(0, 6);
-    setCode(digits);
+    const value = demoPasswordMode
+      ? next.slice(0, 43)
+      : next.replace(/\D/g, "").slice(0, 6);
+    setCredential(value);
     setFailure(null);
     setNote(null);
-    if (digits.length === 6) void submit(digits);
+    if (!demoPasswordMode && value.length === 6) void submit(value);
   }
 
   async function resend() {
-    if (!pendingPhone || cooldown > 0) return;
+    if (demoPasswordMode || !pendingPhone || cooldown > 0) return;
     setFailure(null);
     setNote(null);
     try {
-      await requestCode(pendingPhone);
-      setCode("");
+      await resendCode(pendingPhone);
+      setCredential("");
       setCooldown(RESEND_COOLDOWN);
       setNote("A new code is on its way.");
     } catch (caught) {
@@ -130,34 +136,38 @@ export default function Verify() {
 
   if (sessionUser?.profileComplete) return <Redirect href={afterSignInDestination("/trips")} />;
   if (sessionUser) return <Redirect href="/complete-profile" />;
-  if (!pendingPhone) return <Redirect href="/" />;
+  if (!pendingPhone || !pendingVerificationMode) return <Redirect href="/login" />;
 
   return (
     <Screen>
 <Column lead>
       <View className="gap-3">
         <Text className="font-display-extrabold text-display-md uppercase text-ink">
-          Verify your number
+          {demoPasswordMode ? "Verify your sign-in" : "Verify your number"}
         </Text>
         <Text className="font-body text-base leading-snug text-ink">
-          {pendingPhone
+          {demoPasswordMode
+            ? "Enter the demo password provided to you."
+            : pendingPhone
             ? `Enter the 6-digit code sent to ${formatPhoneForDisplay(pendingPhone)}.`
             : "Enter the 6-digit code we sent you."}
         </Text>
       </View>
 
       <TextField
-        label="Code"
-        value={code}
+        label={demoPasswordMode ? "Demo password" : "Code"}
+        value={credential}
         onChangeText={change}
-        placeholder="000000"
+        placeholder={demoPasswordMode ? "Paste the password" : "000000"}
         error={failure ?? undefined}
-        centered
-        maxLength={6}
+        centered={!demoPasswordMode}
+        maxLength={demoPasswordMode ? 43 : 6}
         autoFocus
-        keyboardType="number-pad"
-        autoComplete="sms-otp"
-        textContentType="oneTimeCode"
+        keyboardType={demoPasswordMode ? "default" : "number-pad"}
+        autoComplete={demoPasswordMode ? "off" : "sms-otp"}
+        textContentType={demoPasswordMode ? "password" : "oneTimeCode"}
+        secureTextEntry={demoPasswordMode}
+        autoCapitalize="none"
       />
 
       {note ? (
@@ -167,18 +177,28 @@ export default function Verify() {
       <ActionRow>
         <Button
           title={busy ? "Checking" : "Verify"}
-          disabled={code.length !== 6 || busy}
-          onPress={() => void submit(code)}
+          disabled={
+            busy ||
+            (demoPasswordMode
+              ? !/^[A-Za-z0-9_-]{43}$/.test(credential)
+              : credential.length !== 6)
+          }
+          onPress={() => void submit(credential)}
         />
         <View className="flex-row gap-6 md:self-center">
           <QuietAction
             label="Use a different number"
-            onPress={() => router.replace("/")}
+            onPress={() => {
+              clearPendingVerification();
+              router.replace("/login");
+            }}
           />
-          <QuietAction
-            label={cooldown > 0 ? `Resend in ${cooldown}s` : "Resend code"}
-            onPress={() => void resend()}
-          />
+          {!demoPasswordMode ? (
+            <QuietAction
+              label={cooldown > 0 ? `Resend in ${cooldown}s` : "Resend code"}
+              onPress={() => void resend()}
+            />
+          ) : null}
         </View>
       </ActionRow>
     </Column></Screen>

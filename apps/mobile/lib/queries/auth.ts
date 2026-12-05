@@ -28,12 +28,18 @@ import type { Profile } from "@/lib/profile";
 import { toE164 } from "@/lib/phone";
 import { setToken } from "@/lib/session";
 
-/** Mirrors `requestCodeResponseSchema`: `{success: true, message}`. */
-export type RequestCodeResponse = { success: true; message: string };
+/** Mirrors `requestCodeResponseSchema`. Older callers may not receive `nextStep`. */
+export type RequestCodeResponse = {
+  success: true;
+  message: string;
+  nextStep?: "sms_consent" | "sms_code" | "demo_password";
+};
 
 /**
- * `POST /auth/request-code` with `{phoneNumber, smsConsent}` (both
- * required by `requestCodeSchema`; `smsConsent` must be `true`).
+ * `POST /auth/request-code`. Current app callers opt into next-step
+ * negotiation so the server can select the SMS consent, SMS code, or
+ * reserved reviewer password state. Older callers retain the original
+ * SMS-only response contract.
  *
  * Client-side validation stays in front of the network: a number
  * `lib/phone.ts` cannot read as E.164 throws before `apiFetch` is
@@ -46,13 +52,17 @@ export async function requestCode(
   if (!e164) {
     throw new Error("That does not look like a number.");
   }
-  if (input.smsConsent !== true) {
+  if (input.smsConsent !== true && input.includeNextStep !== true) {
     throw new Error("SMS consent is required.");
   }
   return apiFetch<RequestCodeResponse>("/auth/request-code", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ phoneNumber: e164, smsConsent: true }),
+    body: JSON.stringify({
+      phoneNumber: e164,
+      smsConsent: input.smsConsent,
+      ...(input.includeNextStep === true ? { includeNextStep: true } : {}),
+    }),
   });
 }
 
@@ -111,33 +121,13 @@ export async function verifyCode(
   if (!e164) {
     throw new Error("That does not look like a number.");
   }
-  if (!/^\d{6}$/.test(input.code)) {
+  if (input.smsConsent === true && !/^\d{6}$/.test(input.code)) {
     throw new Error("That code is not right, or it has expired.");
   }
-  if (input.smsConsent !== true) {
-    throw new Error("SMS consent is required.");
-  }
-  const body = await apiFetch<{
-    success: true;
-    user: VerifyUser;
-    token: string;
-    requiresProfile: boolean;
-  }>("/auth/verify-code", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ phoneNumber: e164, code: input.code, smsConsent: true }),
-  });
-  await setToken(body.token);
-  return { user: body.user, requiresProfile: body.requiresProfile };
-}
-
-/**
- * Sign the private demo account into the normal app session. The API routes
- * this bounded credential shape through the existing verify endpoint and
- * stores the returned ordinary app JWT exactly like SMS verification.
- */
-export async function demoSignIn(password: string): Promise<VerifyCodeResult> {
-  if (!/^[A-Za-z0-9_-]{43}$/.test(password)) {
+  if (
+    input.smsConsent === false &&
+    !/^[A-Za-z0-9_-]{43}$/.test(input.code)
+  ) {
     throw new Error("Enter the private demo password.");
   }
   const body = await apiFetch<{
@@ -149,9 +139,9 @@ export async function demoSignIn(password: string): Promise<VerifyCodeResult> {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      phoneNumber: "+12145550100",
-      code: password,
-      smsConsent: false,
+      phoneNumber: e164,
+      code: input.code,
+      smsConsent: input.smsConsent,
     }),
   });
   await setToken(body.token);

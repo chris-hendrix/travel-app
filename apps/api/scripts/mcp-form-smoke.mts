@@ -160,18 +160,23 @@ async function authorizeAccount(
       page.on("framenavigated", onNavigation);
       page.on("response", onResponse);
       if (options.captureConsent) await page.setViewportSize({ width: 1440, height: 1000 });
-      await page.goto(authorizeUrl.toString());
+      await page.goto(authorizeUrl.toString(), { waitUntil: "domcontentloaded" });
       const phone = options.demoPassword ? reviewerDemoPhone : options.existingPhone ?? phoneNumber();
       if (!options.existingPhone && !options.demoPassword) onAccountCreated(phone);
       if (options.demoPassword) {
         assert.match(options.demoPassword, /^[A-Za-z0-9_-]{43}$/, "MCP_SMOKE_DEMO_PASSWORD must be a 32-byte base64url credential");
+      }
+      await page.getByLabel("Phone number").fill(phone);
+      if (!options.demoPassword) {
+        await page.getByRole("checkbox").check();
+      }
+      await page.getByRole("button", { name: "Continue" }).click();
+      if (options.demoPassword) {
+        await page.getByLabel("Demo password").waitFor();
         await captureEvidence(page, "mcp-demo-password-form.png");
         await page.getByLabel("Demo password").fill(options.demoPassword);
-        await page.getByRole("button", { name: "Continue with demo account" }).click();
+        await page.getByRole("button", { name: "Verify" }).click();
       } else {
-        await page.getByLabel("Phone number").fill(phone);
-        await page.getByRole("checkbox").check();
-        await page.getByRole("button", { name: "Send code" }).click();
         await page.getByLabel("Verification code").waitFor();
         await page.getByLabel("Verification code").fill(fixedCode);
         await page.getByRole("button", { name: "Verify code" }).click();
@@ -259,18 +264,19 @@ async function approveInApp(
   demoPassword?: string,
   evidencePrefix?: string,
 ) {
-  await page.goto(proposal.url);
+  await page.goto(proposal.url, { waitUntil: "domcontentloaded" });
   if (signIn) {
     await page.getByRole("button", { name: "Continue to sign in" }).click();
+    const phoneInput = page.getByRole("textbox", { name: "Phone number" });
+    await phoneInput.fill(phone);
     if (demoPassword) {
-      await page.getByRole("link", { name: "Reviewer demo sign in" }).click();
-      await captureEvidence(page, "fe-demo-sign-in.png");
+      await page.getByRole("button", { name: "Continue" }).click();
+      const passwordInput = page.getByRole("textbox", { name: "Demo password" });
+      await passwordInput.waitFor();
+      await captureEvidence(page, "fe-demo-password-form.png");
       await page.getByLabel("Demo password").fill(demoPassword);
-      await page.getByRole("button", { name: "Sign in" }).click();
+      await page.getByRole("button", { name: "Verify" }).click();
     } else {
-      const phoneInput = page.getByRole("textbox", { name: "Phone number" });
-      await phoneInput.click();
-      await phoneInput.pressSequentially(phone);
       await page.getByRole("checkbox").click();
       await page.getByRole("button", { name: "Continue" }).click();
       try {
@@ -502,13 +508,13 @@ async function main() {
     await client.call("delete_trip_travel", { travelId: ownTravel.travel.id });
 
     console.log("Opening the created trip in the Expo web app and checking the saved form data…");
-    await page.goto(`${frontendBase}/trips/detail?id=${encodeURIComponent(tripId)}`);
+    await page.goto(`${frontendBase}/trips/detail?id=${encodeURIComponent(tripId)}`, { waitUntil: "domcontentloaded" });
     await page.getByText(currentTripName).last().waitFor();
     await page.getByText(city.name, { exact: true }).first().waitFor();
     await page.getByText(`${eventName} edited`, { exact: true }).first().waitFor();
     await page.getByText(editedStay.stay.name, { exact: true }).first().waitFor();
     await captureEvidence(page, "created-trip-detail.png");
-    await page.goto(`${frontendBase}/trips/places?id=${encodeURIComponent(tripId)}`);
+    await page.goto(`${frontendBase}/trips/places?id=${encodeURIComponent(tripId)}`, { waitUntil: "domcontentloaded" });
     await page.getByText(venue.name, { exact: true }).first().waitFor();
     await page.getByText("Pinned", { exact: true }).first().waitFor();
 
@@ -545,7 +551,7 @@ async function main() {
     console.log("Capturing Profile disconnect and reconnecting the same organizer account…");
     const organizerAppToken = await appTokenFor(organizer.phone, demoPassword);
     await page.addInitScript((token: string) => localStorage.setItem("journiful.authToken", token), organizerAppToken);
-    await page.goto(`${frontendBase}/profile`);
+    await page.goto(`${frontendBase}/profile`, { waitUntil: "domcontentloaded" });
     const disconnectButton = page.getByRole("button", { name: "Disconnect MCP access" });
     await disconnectButton.waitFor();
     await disconnectButton.click();

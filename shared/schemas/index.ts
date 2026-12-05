@@ -22,6 +22,7 @@ export {
   completeProfileSchema,
   userResponseSchema,
   requestCodeResponseSchema,
+  requestCodeErrorResponseSchema,
   verifyCodeResponseSchema,
   completeProfileResponseSchema,
   getMeResponseSchema,

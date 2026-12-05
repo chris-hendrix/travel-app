@@ -42,6 +42,7 @@ describe("POST /api/auth/request-code", () => {
   describe("Success Cases", () => {
     it("should return 200 and send verification code for valid phone number", async () => {
       app = await buildApp();
+      const sendCode = vi.spyOn(app.verificationService, "sendCode");
 
       const response = await app.inject({
         method: "POST",
@@ -59,6 +60,66 @@ describe("POST /api/auth/request-code", () => {
         success: true,
         message: "Verification code sent",
       });
+      expect(sendCode).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns sms_consent for an opted-in client without sending SMS when consent is false", async () => {
+      app = await buildApp();
+      const sendCode = vi.spyOn(app.verificationService, "sendCode");
+
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/auth/request-code",
+        payload: {
+          phoneNumber: newPhone(),
+          smsConsent: false,
+          includeNextStep: true,
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ success: true, nextStep: "sms_consent" });
+      expect(sendCode).not.toHaveBeenCalled();
+    });
+
+    it("returns sms_code and dispatches once for an opted-in client with consent", async () => {
+      app = await buildApp();
+      const sendCode = vi.spyOn(app.verificationService, "sendCode");
+
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/auth/request-code",
+        payload: {
+          phoneNumber: newPhone(),
+          smsConsent: true,
+          includeNextStep: true,
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ success: true, nextStep: "sms_code" });
+      expect(sendCode).toHaveBeenCalledTimes(1);
+    });
+
+    it("routes an opted-in reserved demo number to password without sending SMS", async () => {
+      app = await buildApp();
+      app.config.MCP_DEMO_PASSWORD_HASH = "a".repeat(64);
+      testPhones.push(REVIEWER_DEMO_PHONE);
+      const sendCode = vi.spyOn(app.verificationService, "sendCode");
+
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/auth/request-code",
+        payload: {
+          phoneNumber: REVIEWER_DEMO_PHONE,
+          smsConsent: false,
+          includeNextStep: true,
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ success: true, nextStep: "demo_password" });
+      expect(sendCode).not.toHaveBeenCalled();
     });
 
     it("should accept phone numbers in various valid formats", async () => {
@@ -106,18 +167,33 @@ describe("POST /api/auth/request-code", () => {
     });
   });
 
-  it("does not send SMS to the reserved demo account", async () => {
+  it("fails closed for disabled or malformed demo configuration and legacy reserved requests", async () => {
     app = await buildApp();
     testPhones.push(REVIEWER_DEMO_PHONE);
     const sendCode = vi.spyOn(app.verificationService, "sendCode");
 
-    const response = await app.inject({
+    for (const configuredHash of [undefined, "not-a-sha256-hash"]) {
+      app.config.MCP_DEMO_PASSWORD_HASH = configuredHash;
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/auth/request-code",
+        payload: {
+          phoneNumber: REVIEWER_DEMO_PHONE,
+          smsConsent: false,
+          includeNextStep: true,
+        },
+      });
+      expect(response.statusCode).toBe(403);
+    }
+
+    app.config.MCP_DEMO_PASSWORD_HASH = "a".repeat(64);
+    const legacyResponse = await app.inject({
       method: "POST",
       url: "/api/auth/request-code",
       payload: { phoneNumber: REVIEWER_DEMO_PHONE, smsConsent: true },
     });
 
-    expect(response.statusCode).toBe(403);
+    expect(legacyResponse.statusCode).toBe(403);
     expect(sendCode).not.toHaveBeenCalled();
   });
 

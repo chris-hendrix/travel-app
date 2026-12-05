@@ -13,7 +13,7 @@ vi.mock("@/lib/session", async (importOriginal) => {
 });
 
 import { apiFetch } from "@/lib/api";
-import { demoSignIn } from "@/lib/queries/auth";
+import { requestCode, verifyCode } from "@/lib/queries/auth";
 import { setToken } from "@/lib/session";
 
 const mobileDir = path.resolve(__dirname, "..");
@@ -46,51 +46,106 @@ beforeEach(() => {
   mockedSetToken.mockReset();
 });
 
-describe("demoSignIn", () => {
-  it("uses the existing auth endpoint and stores the normal app token", async () => {
+describe("unified reviewer sign-in", () => {
+  it("opts into server-selected password verification from phone entry", async () => {
+    mockedApiFetch.mockResolvedValue({
+      success: true,
+      message: "Continue with your demo password.",
+      nextStep: "demo_password",
+    });
+
+    const result = await requestCode({
+      phoneNumber: "+12145550100",
+      smsConsent: false,
+      includeNextStep: true,
+    });
+
+    const [url, init] = mockedApiFetch.mock.calls[0] as [
+      string,
+      NonNullable<Parameters<typeof fetch>[1]> | undefined,
+    ];
+    expect(url).toBe("/auth/request-code");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      phoneNumber: "+12145550100",
+      smsConsent: false,
+      includeNextStep: true,
+    });
+    expect(result.nextStep).toBe("demo_password");
+  });
+
+  it("keeps an SMS resend on the legacy SMS-only request contract", async () => {
+    mockedApiFetch.mockResolvedValue({
+      success: true,
+      message: "Verification code sent",
+    });
+
+    await requestCode({ phoneNumber: "+12145550123", smsConsent: true });
+
+    const [url, init] = mockedApiFetch.mock.calls[0] as [
+      string,
+      NonNullable<Parameters<typeof fetch>[1]> | undefined,
+    ];
+    expect(url).toBe("/auth/request-code");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      phoneNumber: "+12145550123",
+      smsConsent: true,
+    });
+  });
+
+  it("verifies the password through the existing endpoint and stores the normal app token", async () => {
     const password = "a".repeat(43);
     mockedApiFetch.mockResolvedValue(demoBody());
 
-    const result = await demoSignIn(password);
+    const result = await verifyCode({
+      phoneNumber: "+12145550100",
+      code: password,
+      smsConsent: false,
+    });
 
-    expect(mockedApiFetch).toHaveBeenCalledTimes(1);
     const [url, init] = mockedApiFetch.mock.calls[0] as [
       string,
       NonNullable<Parameters<typeof fetch>[1]> | undefined,
     ];
     expect(url).toBe("/auth/verify-code");
-    expect(init).toMatchObject({ method: "POST" });
     expect(JSON.parse(String(init?.body))).toEqual({
       phoneNumber: "+12145550100",
       code: password,
       smsConsent: false,
     });
     expect(mockedSetToken).toHaveBeenCalledWith("ordinary-app-jwt");
-    expect(result).toMatchObject({ user: { id: "10000000-0000-4000-8000-000000000001" }, requiresProfile: false });
+    expect(result).toMatchObject({
+      user: { id: "10000000-0000-4000-8000-000000000001" },
+      requiresProfile: false,
+    });
   });
 
-  it("rejects malformed credentials before making a request", async () => {
-    await expect(demoSignIn("short")).rejects.toThrow("Enter the private demo password.");
+  it("rejects malformed passwords before making a request", async () => {
+    await expect(
+      verifyCode({
+        phoneNumber: "+12145550100",
+        code: "short",
+        smsConsent: false,
+      }),
+    ).rejects.toThrow("Enter the private demo password.");
     expect(mockedApiFetch).not.toHaveBeenCalled();
     expect(mockedSetToken).not.toHaveBeenCalled();
   });
-});
 
-describe("demo sign-in wiring", () => {
-  it("uses the standard auth store session transition and keeps the SMS page separate", () => {
-    const store = source("lib/authStore.tsx");
-    const page = source("app/demo-sign-in.tsx");
+  it("keeps one verification form and removes the old demo route", () => {
     const login = source("app/login.tsx");
+    const verify = source("app/verify.tsx");
     const design = source("app/design/index.tsx");
+    const authStore = source("lib/authStore.tsx");
 
-    expect(store).toContain("demoSignIn as demoSignInApi");
-    expect(store).toContain("resetCacheForNewSession(queryClient);");
-    expect(store).toContain("await adoptIdentity();");
-    expect(page).toContain('href="/login"');
-    expect(page).toContain("secureTextEntry");
-    expect(page).toContain("demoSignIn(password)");
-    expect(login).toContain('href="/demo-sign-in"');
-    expect(design).toContain('href="/demo-sign-in"');
-    expect(design).toContain("secureTextEntry?");
+    expect(fs.existsSync(path.join(mobileDir, "app/demo-sign-in.tsx"))).toBe(false);
+    expect(login).not.toContain("/demo-sign-in");
+    expect(design).not.toContain('href="/demo-sign-in"');
+    expect(verify).toContain('label={demoPasswordMode ? "Demo password" : "Code"}');
+    expect(verify).toContain("secureTextEntry={demoPasswordMode}");
+    expect(verify).toContain('label="Use a different number"');
+    expect(verify).toContain("await resendCode(pendingPhone)");
+    expect(authStore).toMatch(
+      /requestAuthCode\(\{\s*phoneNumber,\s*smsConsent: true,?\s*\}\)/,
+    );
   });
 });

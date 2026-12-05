@@ -35,7 +35,8 @@ export const authController = {
     reply: FastifyReply,
   ) {
     // Body is validated by Fastify route schema
-    const { phoneNumber } = request.body;
+    const { phoneNumber, smsConsent, includeNextStep } = request.body;
+    const wantsNextStep = includeNextStep === true;
 
     // Validate phone number format and get E.164 format
     const phoneValidation = validatePhoneNumber(phoneNumber);
@@ -53,9 +54,37 @@ export const authController = {
     const e164PhoneNumber = phoneValidation.e164;
 
     if (e164PhoneNumber === REVIEWER_DEMO_PHONE) {
-      throw new PermissionDeniedError(
-        "This account cannot use SMS sign-in.",
-      );
+      const configuredHash = request.server.config.MCP_DEMO_PASSWORD_HASH;
+      if (
+        !wantsNextStep ||
+        !configuredHash ||
+        !/^[a-fA-F0-9]{64}$/.test(configuredHash)
+      ) {
+        throw new PermissionDeniedError("This sign-in method is unavailable.");
+      }
+
+      return reply.status(200).send({
+        success: true,
+        message: "Continue with your demo password",
+        nextStep: "demo_password",
+      });
+    }
+
+    if (!smsConsent) {
+      if (wantsNextStep) {
+        return reply.status(200).send({
+          success: true,
+          message: "SMS consent is required before we can send a code",
+          nextStep: "sms_consent",
+        });
+      }
+      return reply.status(400).send({
+        success: false,
+        error: {
+          code: "SMS_CONSENT_REQUIRED",
+          message: "SMS consent is required before we can send a code",
+        },
+      });
     }
 
     try {
@@ -68,6 +97,7 @@ export const authController = {
       return reply.status(200).send({
         success: true,
         message: "Verification code sent",
+        ...(wantsNextStep && { nextStep: "sms_code" as const }),
       });
     } catch (error) {
       // Re-throw typed errors for error handler
