@@ -135,7 +135,7 @@ export function registerProposalTools(registry: McpToolRegistry): void {
     return { summary: `Review and approve the cancellation in Journiful: ${proposal.url}`, data: { proposal } };
   });
 
-  registry.register("apply_mcp_approval", { title: "Apply an approved Journiful change", description: "Apply a pending approved reservation import, trip invitation, or trip cancellation. Safe to retry after a successful result.", inputSchema: z.strictObject({ proposalId: id }), annotations: { ...write, idempotentHint: true }, scope: "journiful:write" }, async ({ proposalId }, { app, userId }) => {
+  registry.register("apply_mcp_approval", { title: "Apply an approved Journiful change", description: "Apply a pending approved reservation import, trip invitation, or trip cancellation. This can send invitations or cancel a trip. Safe to retry after a successful result.", inputSchema: z.strictObject({ proposalId: id }), annotations: { ...write, destructiveHint: true, idempotentHint: true, openWorldHint: true }, scope: "journiful:write" }, async ({ proposalId }, { app, userId }) => {
     let cancellationWork: Awaited<ReturnType<typeof app.tripService.cancelTripInTransaction>> = null;
     const result = await app.db.transaction(async (tx) => {
       let invitationWork: { tripId: string; phoneNumbers: string[]; result: Awaited<ReturnType<InvitationService["createInvitations"]>> } | null = null;

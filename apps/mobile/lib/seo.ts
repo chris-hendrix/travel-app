@@ -38,6 +38,11 @@ export const SEO_ROUTES: Record<
     description:
       "Journiful SMS Terms: how trip text invites and updates work and how to opt out.",
   },
+  "/support": {
+    title: "Journiful Support",
+    description:
+      "Get help with your Journiful account and trip planning, or contact support.",
+  },
 };
 
 export interface SeoResult {

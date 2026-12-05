@@ -9,6 +9,12 @@ import { LookupRateLimitError } from "@/services/lookup-budget.service.js";
 const id = z.string().uuid();
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 const write = { ...read, readOnlyHint: false, idempotentHint: false } as const;
+const update = { ...write, destructiveHint: true, idempotentHint: true } as const;
+
+function publicTravel<T extends { deletedAt?: unknown; deletedBy?: unknown; createdAt?: unknown; updatedAt?: unknown }>(travel: T) {
+  const { deletedAt: _deletedAt, deletedBy: _deletedBy, createdAt: _createdAt, updatedAt: _updatedAt, ...safeTravel } = travel;
+  return safeTravel;
+}
 
 export function registerTravelTools(registry: McpToolRegistry): void {
   registry.register("lookup_flight", { title: "Look up a flight", description: "Look up a flight by number and date to prefill travel details. This calls the external flight provider and does not save a travel leg.", inputSchema: flightLookupRequestSchema, annotations: { ...read, openWorldHint: true }, scope: "journiful:read" }, async ({ flightNumber, date }, { app, userId }) => {
@@ -49,7 +55,7 @@ export function registerTravelTools(registry: McpToolRegistry): void {
     const own = await app.db.select({ id: members.id }).from(members).where(and(eq(members.tripId, tripId), eq(members.userId, userId))).limit(1);
     const legs = await app.memberTravelService.getMemberTravelByTrip(tripId);
     const visible = trip.isOrganizer || !trip.isPreview ? legs : legs.filter((leg) => own[0]?.id === leg.memberId);
-    return { summary: `${visible.length} travel leg(s) visible.`, data: { travel: visible } };
+    return { summary: `${visible.length} travel leg(s) visible.`, data: { travel: visible.map(publicTravel) } };
   });
   registry.register("get_trip_travel", { title: "View trip travel", description: "View a travel leg. Organizers and Going members see all legs; other members see their own.", inputSchema: z.strictObject({ travelId: id }), annotations: read, scope: "journiful:read" }, async ({ travelId }, { app, userId }) => {
     const leg = await app.memberTravelService.getMemberTravel(travelId);
@@ -58,7 +64,7 @@ export function registerTravelTools(registry: McpToolRegistry): void {
     if (!trip) throw new McpToolError("MEMBER_TRAVEL_NOT_FOUND", "Travel leg not found.");
     const own = await app.db.select({ id: members.id }).from(members).where(and(eq(members.tripId, leg.tripId), eq(members.userId, userId))).limit(1);
     if (!trip.isOrganizer && trip.isPreview && own[0]?.id !== leg.memberId) throw new McpToolError("MEMBER_TRAVEL_NOT_FOUND", "Travel leg not found.");
-    return { summary: `${leg.travelType} travel`, data: { travel: leg } };
+    return { summary: `${leg.travelType} travel`, data: { travel: publicTravel(leg) } };
   });
   registry.register("create_trip_travel", { title: "Add trip travel", description: "Add your arrival or departure. Organizers may file travel for another member or guest. Existing legs require a fresh review instead of being overwritten.", inputSchema: z.strictObject({ tripId: id, travel: createMemberTravelSchema }), annotations: write, scope: "journiful:write" }, async ({ tripId, travel }, { app, userId }) => {
     if (!await app.tripService.getTripById(tripId, userId)) throw new McpToolError("TRIP_NOT_FOUND", "Trip not found.");
@@ -69,14 +75,14 @@ export function registerTravelTools(registry: McpToolRegistry): void {
       if (error instanceof MemberTravelConflictError) throw new McpToolError("TRAVEL_ALREADY_EXISTS", "A travel leg already exists. Review it before updating.");
       throw error;
     }
-    return { summary: `Added ${created.memberTravel.travelType} travel.`, data: { travel: created.memberTravel } };
+    return { summary: `Added ${created.memberTravel.travelType} travel.`, data: { travel: publicTravel(created.memberTravel) } };
   });
-  registry.register("update_trip_travel", { title: "Update trip travel", description: "Update an existing travel leg. Members may update their own leg; organizers may update any member or guest.", inputSchema: z.strictObject({ travelId: id, changes: updateMemberTravelSchema }), annotations: write, scope: "journiful:write" }, async ({ travelId, changes }, { app, userId }) => {
+  registry.register("update_trip_travel", { title: "Update trip travel", description: "Update an existing travel leg. Members may update their own leg; organizers may update any member or guest. Supplied fields replace their current values.", inputSchema: z.strictObject({ travelId: id, changes: updateMemberTravelSchema }), annotations: update, scope: "journiful:write" }, async ({ travelId, changes }, { app, userId }) => {
     const current = await app.memberTravelService.getMemberTravel(travelId);
     if (!current) throw new McpToolError("MEMBER_TRAVEL_NOT_FOUND", "Travel leg not found.");
     if (!await app.tripService.getTripById(current.tripId, userId)) throw new McpToolError("MEMBER_TRAVEL_NOT_FOUND", "Travel leg not found.");
     const travel = await app.memberTravelService.updateMemberTravel(userId, travelId, changes);
-    return { summary: `Updated ${travel.travelType} travel.`, data: { travel } };
+    return { summary: `Updated ${travel.travelType} travel.`, data: { travel: publicTravel(travel) } };
   });
   registry.register("delete_trip_travel", { title: "Delete trip travel", description: "Remove a travel leg. Members may remove their own leg; organizers may remove any member or guest.", inputSchema: z.strictObject({ travelId: id }), annotations: { ...write, destructiveHint: true }, scope: "journiful:write" }, async ({ travelId }, { app, userId }) => {
     const current = await app.memberTravelService.getMemberTravel(travelId);

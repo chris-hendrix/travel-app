@@ -91,13 +91,27 @@ describe("/mcp", () => {
     expect(initialize.statusCode).toBe(200);
     expect(initialize.headers["mcp-session-id"]).toBeUndefined();
     expect(initialize.json().result.serverInfo.name).toBe("Journiful");
+    expect(initialize.json().result.instructions).toContain("individual reservation fields selected by the user");
+    expect(initialize.json().result.instructions).toContain("keep email messages, attachments");
     expect(list.statusCode).toBe(200);
-    expect(list.json().result.tools).toContainEqual(
-      expect.objectContaining({
-        name: "get_journiful_account",
-        annotations: expect.objectContaining({ readOnlyHint: true }),
-      }),
-    );
+    const tools = list.json().result.tools;
+    expect(tools).toContainEqual(expect.objectContaining({
+      name: "get_journiful_account",
+      annotations: expect.objectContaining({ readOnlyHint: true }),
+    }));
+    expect(tools).toContainEqual(expect.objectContaining({
+      name: "update_trip",
+      annotations: expect.objectContaining({ readOnlyHint: false, destructiveHint: true, idempotentHint: true }),
+    }));
+    expect(tools).toContainEqual(expect.objectContaining({
+      name: "apply_mcp_approval",
+      annotations: expect.objectContaining({ readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }),
+      description: expect.stringContaining("send invitations or cancel a trip"),
+    }));
+    expect(tools).toContainEqual(expect.objectContaining({
+      name: "pin_trip_place",
+      annotations: expect.objectContaining({ readOnlyHint: false, idempotentHint: true }),
+    }));
   });
 
   it("returns the signed-in profile without exposing the SMS phone", async () => {

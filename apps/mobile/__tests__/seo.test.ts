@@ -27,6 +27,16 @@ describe("seoFor legal documents", () => {
   );
 });
 
+describe("seoFor support", () => {
+  it("publishes a public support page", () => {
+    const seo = seoFor("/support");
+    expect(seo.indexable).toBe(true);
+    expect(seo.title).toBe("Journiful Support");
+    expect(seo.description).toContain("contact support");
+    expect(seo.canonicalUrl).toBe(`${SEO_ORIGIN}/support`);
+  });
+});
+
 describe("seoFor private routes", () => {
   it.each(["/trips", "/invite"])("keeps %s out of the index", (path) => {
     const seo = seoFor(path);

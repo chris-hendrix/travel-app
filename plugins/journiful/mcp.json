@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "journiful": {
+      "type": "streamable-http",
+      "url": "https://api.journiful.app/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "client": {
+              "mode": "dcr"
+            },
+            "defaultScopes": [
+              "journiful:read",
+              "journiful:write"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

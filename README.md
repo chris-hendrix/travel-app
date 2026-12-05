@@ -146,12 +146,49 @@ local database once with
 Keep the plaintext 32-byte base64url password in a local secret store and pass
 it as `MCP_SMOKE_DEMO_PASSWORD` only to the smoke-driver process. The demo
 sign-in screen and MCP OAuth form stay unavailable when the hash is absent or
-malformed; this local setup does not affect production.
+malformed; this local setup does not affect production. For manual app sign-in,
+open `/login`, enter the reserved reviewer number, and choose **Continue**. The
+existing `/verify` screen then asks for the demo password instead of an SMS
+code. The OAuth browser flow uses the same phone-first sequence. Neither demo
+path sends a text; ordinary numbers keep SMS consent, six-digit code entry, and
+resend.
 
 The driver uses real Google Places calls for one destination and one venue.
 The flight lookup is also called once and reports whether the configured
 provider found a flight, returned no match, or was unavailable. Local test
 accounts and trip data stay in the local database; production is never used.
+
+### Preparing the public ChatGPT package
+
+The portable package source lives in `plugins/journiful/`. Build a ZIP from
+inside that directory so the manifest is at the archive root, then inspect the
+inventory before using it:
+
+```sh
+cd plugins/journiful
+zip -r /tmp/journiful-plugin.zip plugin.json mcp.json assets/icon.png
+unzip -l /tmp/journiful-plugin.zip
+```
+
+The ZIP contains only `plugin.json`, `mcp.json`, and `assets/icon.png`; it must
+not contain demo credentials, private app bindings, generated recordings, or
+the portal's domain-verification token. Review the manifest and verify the
+public URLs and icon before upload. A ZIP built before deployment may contain
+the planned `/support` URL; do not treat that page as verified until the web
+deployment is live and the public page has been checked signed out.
+
+For demo fixture upkeep, run `seed-reviewer-demo.mts` in the target database as
+described in [Reviewer demo account](DEPLOYMENT.md#reviewer-demo-account). It is
+idempotent and updates only its fixed sample trip records. Keep passwords in a
+secret store and provide reviewer credentials only in the portal's private
+reviewer-access fields.
+
+If package metadata or assets change, rebuild and reupload the ZIP; reupload
+replaces the whole saved bundle and may reset portal attestations. If deployed
+MCP tool behavior or annotations change without package changes, deploy the API
+and rescan the saved package in the portal. Make both changes when both the ZIP
+and server behavior changed. A local ZIP or smoke run does not verify the
+production listing, support page, challenge response, or hosted demo recording.
 
 Production availability is controlled by `MCP_ENABLED`. Set the API's
 `MCP_PUBLIC_ORIGIN` to `https://api.journiful.app`; when `MCP_ENABLED=true`, any

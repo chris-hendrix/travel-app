@@ -56,8 +56,13 @@ describe("legal copy, as this app renders it", () => {
       "/login",
       "/verify",
       "/complete-profile",
+      "/support",
       "/invite",
     ]);
+  });
+
+  it("gives the public support route the landing header", () => {
+    expect(BARE_HEADER_ROUTES["/support"]).toBe("landing");
   });
 
   it("gives the demo the landing header: the wordmark plus the sign-in word", () => {

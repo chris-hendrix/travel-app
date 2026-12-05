@@ -95,6 +95,9 @@ const envSchema = z.object({
       },
       "PUBLIC_API_ORIGIN must be a valid http(s) URL",
     ),
+  // Optional OpenAI Apps domain verification token. When present, the API
+  // serves it verbatim as plain text at /.well-known/openai-apps-challenge.
+  OPENAI_APPS_CHALLENGE_TOKEN: z.string().optional(),
   // The MCP listener is opt-in. Its advertised origin is fixed at startup.
   MCP_ENABLED: z
     .enum(["true", "false", "1", "0", ""])

@@ -78,9 +78,10 @@ describe("MCP trip tools", () => {
         endDate: "2032-08-04",
         allowMembersToAddEvents: true,
       });
-      const trip = created.json<ToolResponse<{ trip: { id: string; url: string } }>>().result.structuredContent.trip;
+      const trip = created.json<ToolResponse<{ trip: { id: string; url: string; createdBy?: string } }>>().result.structuredContent.trip;
       createdTripId = trip.id;
       expect(trip.url).toBe(`${frontend}/trips/detail?id=${trip.id}`);
+      expect(trip).not.toHaveProperty("createdBy");
       const [storedTrip] = await app.db.select().from(trips).where(eq(trips.id, trip.id));
       expect(storedTrip?.createdBy).toBe(REVIEWER_DEMO_USER_ID);
 
@@ -93,16 +94,20 @@ describe("MCP trip tools", () => {
           location: "Portland Waterfront",
         },
       });
-      const event = eventResponse.json<ToolResponse<{ event: { id: string; createdBy: string } }>>().result.structuredContent.event;
-      expect(event.createdBy).toBe(REVIEWER_DEMO_USER_ID);
+      const event = eventResponse.json<ToolResponse<{ event: { id: string; createdBy?: string; createdAt?: string; deletedAt?: string } }>>().result.structuredContent.event;
+      expect(event).not.toHaveProperty("createdBy");
+      expect(event).not.toHaveProperty("createdAt");
+      expect(event).not.toHaveProperty("deletedAt");
       expect(eventResponse.json<ToolResponse>().result.isError).toBeUndefined();
 
       const stayResponse = await callMcpTool(app, token, "create_trip_stay", {
         tripId: trip.id,
         stay: { name: "Demo Old Port stay", address: "Portland, ME" },
       });
-      const stay = stayResponse.json<ToolResponse<{ stay: { id: string; createdBy: string } }>>().result.structuredContent.stay;
-      expect(stay.createdBy).toBe(REVIEWER_DEMO_USER_ID);
+      const stay = stayResponse.json<ToolResponse<{ stay: { id: string; createdBy?: string; createdAt?: string; deletedAt?: string } }>>().result.structuredContent.stay;
+      expect(stay).not.toHaveProperty("createdBy");
+      expect(stay).not.toHaveProperty("createdAt");
+      expect(stay).not.toHaveProperty("deletedAt");
       expect(stayResponse.json<ToolResponse>().result.isError).toBeUndefined();
 
       const [member] = await app.db
@@ -129,8 +134,8 @@ describe("MCP trip tools", () => {
         tripId: trip.id,
         place: { name: "Demo East End Beach", address: "Eastern Promenade, Portland, ME", placeType: "outdoors" },
       });
-      const place = placeResponse.json<ToolResponse<{ place: { id: string; createdBy: string } }>>().result.structuredContent.place;
-      expect(place.createdBy).toBe(REVIEWER_DEMO_USER_ID);
+      const place = placeResponse.json<ToolResponse<{ place: { id: string; createdBy?: string } }>>().result.structuredContent.place;
+      expect(place).not.toHaveProperty("createdBy");
       const pinned = await callMcpTool(app, token, "pin_trip_place", { placeId: place.id, pinned: true });
       expect(pinned.json<ToolResponse>().result.isError).toBeUndefined();
       expect((await callMcpTool(app, token, "list_trip_places", { tripId: trip.id })).body).toContain(place.id);
@@ -225,7 +230,7 @@ describe("MCP trip tools", () => {
 
     const organizerView = await callMcpTool(app, organizer.token, "get_trip", { tripId: trip.id });
     expect(organizerView.json<ToolResponse>().result.structuredContent).toMatchObject({
-      trip: { organizers: [{ id: organizer.user.id, displayName: organizer.user.displayName }] },
+      trip: { organizers: [{ displayName: organizer.user.displayName }] },
       isOrganizer: true,
     });
     expect(organizerView.body).not.toContain(organizer.user.phoneNumber);
