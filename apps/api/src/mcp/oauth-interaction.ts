@@ -132,9 +132,15 @@ function page(
   callbackOrigin?: string,
 ) {
   const scriptNonce = randomBytes(16).toString("base64");
-  // Browser form submission may enforce this directive on redirects. The
-  // consent form still posts here, then can reach the provider-validated callback.
-  const formTargets = callbackOrigin ? `'self' ${callbackOrigin}` : "'self'";
+  // Chromium applies form-action to each redirect in a form submission chain.
+  // ChatGPT's callback relays through platform.openai.com during app setup.
+  const openAiRelay =
+    callbackOrigin === "https://chatgpt.com"
+      ? " https://platform.openai.com"
+      : "";
+  const formTargets = callbackOrigin
+    ? `'self' ${callbackOrigin}${openAiRelay}`
+    : "'self'";
   reply.header(
     "Content-Security-Policy",
     `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${scriptNonce}'; form-action ${formTargets}; base-uri 'none'; frame-ancestors 'none'`,
