@@ -4,6 +4,10 @@
   "version": "1.0.0",
   "description": "Plan trips with friends using Journiful.",
   "homepage": "https://journiful.app/",
+  "author": {
+    "name": "Chris Hendrix",
+    "url": "https://journiful.app/"
+  },
   "keywords": [
     "travel",
     "trip planning",
@@ -17,6 +21,7 @@
         "displayName": "Journiful",
         "shortDescription": "Plan trips with friends",
         "longDescription": "View and organize shared trips, manage itinerary events and stays, add travel details, and save places from ChatGPT with a connected Journiful account. Some changes need approval in Journiful.",
+        "developerName": "Chris Hendrix",
         "category": "Travel",
         "capabilities": [
           "Find and organize shared trips",
@@ -38,6 +43,7 @@
         "logo": "./assets/icon.png"
       },
       "review": {
+        "demo_recording_url": "https://github.com/user-attachments/assets/61ef982b-9666-481f-a1d8-5513539f89dd",
         "test_cases": {
           "positive": [
             {
@@ -98,3 +104,4 @@
     }
   }
 }
+
