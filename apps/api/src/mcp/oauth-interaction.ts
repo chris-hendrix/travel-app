@@ -131,12 +131,19 @@ function page(
   status = 200,
   callbackOrigin?: string,
 ) {
-  // Browser form submission may enforce this directive on redirects. The
-  // consent form still posts here, then can reach the provider-validated callback.
-  const formTargets = callbackOrigin ? `'self' ${callbackOrigin}` : "'self'";
+  const scriptNonce = randomBytes(16).toString("base64");
+  // Chromium applies form-action to each redirect in a form submission chain.
+  // ChatGPT's callback relays through platform.openai.com during app setup.
+  const openAiRelay =
+    callbackOrigin === "https://chatgpt.com"
+      ? " https://platform.openai.com"
+      : "";
+  const formTargets = callbackOrigin
+    ? `'self' ${callbackOrigin}${openAiRelay}`
+    : "'self'";
   reply.header(
     "Content-Security-Policy",
-    `default-src 'none'; style-src 'unsafe-inline'; form-action ${formTargets}; base-uri 'none'; frame-ancestors 'none'`,
+    `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${scriptNonce}'; form-action ${formTargets}; base-uri 'none'; frame-ancestors 'none'`,
   );
   return reply
     .status(status)
@@ -174,7 +181,22 @@ function page(
   .code { font-size: 1.35rem !important; font-weight: 750; letter-spacing: .3em; text-align: center; }
   @media (max-width: 30rem) { .actions > * { flex: 1 1 100%; } }
 </style></head>
-<body><main><div class="brand"><span class="brand-mark" aria-hidden="true"></span>Journiful</div><h1>${escapeHtml(title)}</h1>${body}</main></body></html>`,
+<body><main><div class="brand"><span class="brand-mark" aria-hidden="true"></span>Journiful</div><h1>${escapeHtml(title)}</h1>${body}</main>
+<script nonce="${scriptNonce}">
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    const submitter = event.submitter;
+    for (const button of form.querySelectorAll('button[type="submit"], button:not([type])')) {
+      button.disabled = true;
+    }
+    if (submitter instanceof HTMLButtonElement) {
+      submitter.textContent = "Please wait…";
+    }
+    form.setAttribute("aria-busy", "true");
+  }, true);
+</script>
+</body></html>`,
     );
 }
 
