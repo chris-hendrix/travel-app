@@ -11,6 +11,9 @@
             "client": {
               "mode": "dcr"
             },
+            "authorizationUrl": "https://api.journiful.app/mcp/oauth/authorize",
+            "tokenUrl": "https://api.journiful.app/mcp/oauth/token",
+            "registrationUrl": "https://api.journiful.app/mcp/oauth/register",
             "defaultScopes": [
               "journiful:read",
               "journiful:write"
