@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "journiful",
   "version": "1.0.0",
-  "description": "Plan trips with friends using Journiful.",
+  "description": "Plan group trips together with shared itineraries, events, stays, travel details, and saved places.",
   "homepage": "https://journiful.app/",
   "author": {
     "name": "Chris Hendrix",
@@ -19,8 +19,8 @@
     "com.openai": {
       "interface": {
         "displayName": "Journiful",
-        "shortDescription": "Plan trips with friends",
-        "longDescription": "View and organize shared trips, manage itinerary events and stays, add travel details, and save places from ChatGPT with a connected Journiful account. Some changes need approval in Journiful.",
+        "shortDescription": "Plan group trips together",
+        "longDescription": "Journiful helps friends and groups plan trips in one shared itinerary. Find trips, review events and stays, manage travel details, and save places from ChatGPT with your connected Journiful account. Some changes require your approval in Journiful.",
         "developerName": "Chris Hendrix",
         "category": "Travel",
         "capabilities": [
